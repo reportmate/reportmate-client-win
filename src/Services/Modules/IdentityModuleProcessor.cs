@@ -1717,9 +1717,7 @@ try {
                 var helloEventsOutput = await _wmiHelperService.ExecutePowerShellCommandAsync(helloEventsCommand);
                 if (!string.IsNullOrEmpty(helloEventsOutput) && helloEventsOutput.Trim() != "[]")
                 {
-                    var helloEventsData = System.Text.Json.JsonSerializer.Deserialize<List<Dictionary<string, object>>>(
-                        helloEventsOutput,
-                        ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.ListDictionaryStringObject);
+                    var helloEventsData = ReportMate.WindowsClient.Services.PowerShellJson.ParseObjectList(helloEventsOutput);
 
                     if (helloEventsData != null && helloEventsData.Count > 0)
                     {

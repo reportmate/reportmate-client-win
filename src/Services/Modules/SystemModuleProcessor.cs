@@ -859,11 +859,11 @@ if ($licStatus -eq -1 -and $slmgrOutput -match '0xC004F075|service is stopping')
 Write-Output ""$licStatus|$licName|$partialKey|$hasFirmware|$licSource|$firmwareEdition""
 ";
                 tempScript = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rm_activation_{Guid.NewGuid():N}.ps1");
-                System.IO.File.WriteAllText(tempScript, scriptContent);
+                System.IO.File.WriteAllText(tempScript, BoundedProcess.WithSilentProgress(scriptContent));
 
                 // 30 second timeout (some devices have slow CIM queries)
                 var run = BoundedProcess.Run(
-                    new System.Diagnostics.ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -File \"{tempScript}\""),
+                    new System.Diagnostics.ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{tempScript}\""),
                     TimeSpan.FromSeconds(30));
                 if (run.TimedOut)
                 {
@@ -1178,7 +1178,7 @@ Write-Output ""$licStatus|$licName|$partialKey|$hasFirmware|$licSource|$firmware
                 if (File.Exists(PreviousOSVersionPath))
                 {
                     var json = File.ReadAllText(PreviousOSVersionPath);
-                    var stored = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+                    var stored = JsonSerializer.Deserialize(json, ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.DictionaryStringString);
                     if (stored != null)
                     {
                         stored.TryGetValue("display_version", out previousDisplay);
@@ -1207,7 +1207,7 @@ Write-Output ""$licStatus|$licName|$partialKey|$hasFirmware|$licSource|$firmware
                     ["platform"] = "Windows",
                     ["recorded_at"] = DateTime.UtcNow.ToString("o")
                 };
-                var stateJson = JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true });
+                var stateJson = JsonSerializer.Serialize(state, new JsonSerializerOptions(ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.Options) { WriteIndented = true });
                 File.WriteAllText(PreviousOSVersionPath, stateJson);
             }
             catch (Exception ex)
@@ -1266,7 +1266,7 @@ Write-Output ""$licStatus|$licName|$partialKey|$hasFirmware|$licSource|$firmware
                 if (File.Exists(PreviousBootTimePath))
                 {
                     var json = File.ReadAllText(PreviousBootTimePath);
-                    var stored = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+                    var stored = JsonSerializer.Deserialize(json, ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.DictionaryStringString);
                     if (stored != null && stored.TryGetValue("boot_time", out var storedBootTime))
                     {
                         if (DateTime.TryParse(storedBootTime, null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsed))
@@ -1293,7 +1293,7 @@ Write-Output ""$licStatus|$licName|$partialKey|$hasFirmware|$licSource|$firmware
                     ["platform"] = "Windows",
                     ["recorded_at"] = DateTime.UtcNow.ToString("o")
                 };
-                var stateJson = JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true });
+                var stateJson = JsonSerializer.Serialize(state, new JsonSerializerOptions(ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.Options) { WriteIndented = true });
                 File.WriteAllText(PreviousBootTimePath, stateJson);
             }
             catch (Exception ex)

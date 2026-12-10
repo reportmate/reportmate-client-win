@@ -892,13 +892,13 @@ namespace ReportMate.WindowsClient.Services.Modules
                 }
 
                 // Load data using source generator context
-                var items = JsonSerializer.Deserialize(File.ReadAllText(itemsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
-                var sessions = JsonSerializer.Deserialize(File.ReadAllText(sessionsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
+                var items = JsonSerializer.Deserialize(SharedFileReader.ReadAllText(itemsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
+                var sessions = JsonSerializer.Deserialize(SharedFileReader.ReadAllText(sessionsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
                 
                 List<Dictionary<string, object>>? events = null;
                 if (File.Exists(eventsPath))
                 {
-                    events = JsonSerializer.Deserialize(File.ReadAllText(eventsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
+                    events = JsonSerializer.Deserialize(SharedFileReader.ReadAllText(eventsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
                 }
 
                 if (items == null || sessions == null)
@@ -941,7 +941,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                     // Check recent attempts for status
                     if (item.ContainsKey("recent_attempts") && item["recent_attempts"] is JsonElement attemptsElement)
                     {
-                        var attempts = JsonSerializer.Deserialize<List<Dictionary<string, object>>>(attemptsElement.GetRawText());
+                        var attempts = JsonSerializer.Deserialize(attemptsElement.GetRawText(), ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.ListDictionaryStringObject);
                         if (attempts?.Any() == true)
                         {
                             var latestAttempt = attempts.OrderByDescending(a => a.GetValueOrDefault("timestamp", "")?.ToString()).FirstOrDefault();
@@ -1018,7 +1018,7 @@ namespace ReportMate.WindowsClient.Services.Modules
 
                 // Calculate cache size
                 var cachePath = latestSession.ContainsKey("config") && latestSession["config"] is JsonElement configElement
-                    ? JsonSerializer.Deserialize<Dictionary<string, object>>(configElement.GetRawText())?.GetValueOrDefault("cache_path", "")?.ToString()
+                    ? JsonSerializer.Deserialize(configElement.GetRawText(), ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.DictionaryStringObject)?.GetValueOrDefault("cache_path", "")?.ToString()
                     : "";
                     
                 var cacheSizeMb = 0.0;
@@ -1220,8 +1220,8 @@ namespace ReportMate.WindowsClient.Services.Modules
                 }
 
                 // Load and process the Cimian reports using source generator context
-                var items = JsonSerializer.Deserialize(File.ReadAllText(itemsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
-                var sessions = JsonSerializer.Deserialize(File.ReadAllText(sessionsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
+                var items = JsonSerializer.Deserialize(SharedFileReader.ReadAllText(itemsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
+                var sessions = JsonSerializer.Deserialize(SharedFileReader.ReadAllText(sessionsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
                 
                 if (items == null || sessions == null)
                 {
@@ -1248,7 +1248,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                 // Update Cimian configuration from latest session
                 if (latestSession.ContainsKey("config") && latestSession["config"] is JsonElement configElement)
                 {
-                    data.Cimian.Config = JsonSerializer.Deserialize<Dictionary<string, object>>(configElement.GetRawText()) ?? new();
+                    data.Cimian.Config = JsonSerializer.Deserialize(configElement.GetRawText(), ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.DictionaryStringObject) ?? new();
                 }
 
                 // Process managed packages with clean status mapping
@@ -1423,7 +1423,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                     return null;
                 }
 
-                var json = File.ReadAllText(sessionFile);
+                var json = SharedFileReader.ReadAllText(sessionFile);
                 using var document = JsonDocument.Parse(json);
                 var root = document.RootElement;
 
@@ -1758,8 +1758,8 @@ namespace ReportMate.WindowsClient.Services.Modules
                     return events;
                 }
 
-                var lines = File.ReadAllLines(eventsFile);
-                _logger.LogDebug("Reading {LineCount} lines from events.jsonl in session {SessionId}", lines.Length, sessionId);
+                var lines = SharedFileReader.ReadCompleteLines(eventsFile);
+                _logger.LogDebug("Reading {LineCount} lines from events.jsonl in session {SessionId}", lines.Count, sessionId);
                 
                 // Read ALL events from the session (not just last 20)
                 foreach (var line in lines)
@@ -1925,7 +1925,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                     return sessions;
                 }
 
-                var json = File.ReadAllText(filePath);
+                var json = SharedFileReader.ReadAllText(filePath);
                 using var document = JsonDocument.Parse(json);
 
                 // sessions.json is expected to be a JSON array. If Cimian writes
@@ -2087,7 +2087,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                     return items;
                 }
 
-                var json = File.ReadAllText(filePath);
+                var json = SharedFileReader.ReadAllText(filePath);
                 if (string.IsNullOrWhiteSpace(json) || json.Trim() == "null")
                 {
                     _logger.LogDebug("Cimian items report is null or empty: {FilePath}", filePath);
@@ -2186,7 +2186,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                     return events;
                 }
 
-                var json = File.ReadAllText(filePath);
+                var json = SharedFileReader.ReadAllText(filePath);
                 using var document = JsonDocument.Parse(json);
                 
                 // Handle null or empty JSON

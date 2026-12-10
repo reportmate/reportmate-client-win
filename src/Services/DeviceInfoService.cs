@@ -198,7 +198,8 @@ namespace ReportMate.WindowsClient.Services
                 var options = new JsonSerializerOptions
                 {
                     PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                    WriteIndented = true
+                    WriteIndented = true,
+                    TypeInfoResolver = ReportMate.WindowsClient.Models.ReportMateJsonContext.Default
                 };
 
                 var json = JsonSerializer.Serialize(data, options);
@@ -229,7 +230,9 @@ namespace ReportMate.WindowsClient.Services
                 var json = await File.ReadAllTextAsync(filePath);
                 var options = new JsonSerializerOptions
                 {
-                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                    PropertyNameCaseInsensitive = true,
+                    TypeInfoResolver = ReportMate.WindowsClient.Models.ReportMateJsonContext.Default
                 };
 
                 var data = JsonSerializer.Deserialize<ProcessedDeviceData>(json, options);

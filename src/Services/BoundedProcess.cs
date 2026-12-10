@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Diagnostics;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -89,12 +91,56 @@ public static class BoundedProcess
     public static Task<BoundedProcessResult> RunPowerShellAsync(
         string script, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
-        var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
-        return RunAsync(new ProcessStartInfo
+        var encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(WithSilentProgress(script)));
+        return RunPowerShellEncodedAsync(encoded, timeout, cancellationToken);
+    }
+
+    private static async Task<BoundedProcessResult> RunPowerShellEncodedAsync(
+        string encoded, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var run = await RunAsync(new ProcessStartInfo
         {
             FileName = "powershell.exe",
-            Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}",
-        }, timeout, cancellationToken);
+            Arguments = $"-NoProfile -NonInteractive -OutputFormat Text -ExecutionPolicy Bypass -EncodedCommand {encoded}",
+        }, timeout, cancellationToken).ConfigureAwait(false);
+
+        return run with { Error = ExtractErrorText(run.Error) };
+    }
+
+    /// <summary>
+    /// Prefixes a script so PowerShell never emits progress records. With redirected
+    /// pipes the progress stream is otherwise serialized to stderr as CLIXML.
+    /// </summary>
+    public static string WithSilentProgress(string script) =>
+        "$ProgressPreference = 'SilentlyContinue'\n" + script;
+
+    private static readonly Regex CliXmlErrorStream = new(
+        "<S S=\"Error\">(.*?)</S>", RegexOptions.Singleline | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Turns PowerShell stderr into the text of its real errors. A CLIXML envelope
+    /// (the "#&lt; CLIXML" header followed by serialized streams) carries progress
+    /// records that are not failures; only its Error stream entries are kept. Plain
+    /// stderr text is returned unchanged.
+    /// </summary>
+    public static string ExtractErrorText(string? stderr)
+    {
+        if (string.IsNullOrWhiteSpace(stderr)) return string.Empty;
+
+        var trimmed = stderr.TrimStart();
+        if (!trimmed.StartsWith("#< CLIXML", StringComparison.Ordinal))
+            return stderr.Trim();
+
+        var sb = new StringBuilder();
+        foreach (Match m in CliXmlErrorStream.Matches(trimmed))
+        {
+            var text = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value)
+                .Replace("_x000D__x000A_", "\n")
+                .Replace("_x000D_", string.Empty)
+                .Replace("_x000A_", "\n");
+            sb.Append(text);
+        }
+        return sb.ToString().Trim();
     }
 
     /// <summary>

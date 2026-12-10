@@ -696,7 +696,8 @@ namespace ReportMate.WindowsClient.Services
                         var jsonOptions = new JsonSerializerOptions
                         {
                             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                            TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+                            PropertyNameCaseInsensitive = true,
+                            TypeInfoResolver = ReportMate.WindowsClient.Models.ReportMateJsonContext.Default,
                             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping // Prevent unnecessary Unicode escaping
                         };
                         
