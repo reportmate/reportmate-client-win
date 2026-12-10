@@ -321,7 +321,8 @@ public class WmiHelperService : IWmiHelperService
                 return string.IsNullOrEmpty(result) ? null : result;
             }
 
-            _logger.LogWarning("PowerShell command failed with exit code {ExitCode}: {Error}", run.ExitCode, run.Error);
+            _logger.LogWarning("PowerShell command failed with exit code {ExitCode}: {Error} (command: {Command})",
+                run.ExitCode, string.IsNullOrWhiteSpace(run.Error) ? "no error output" : run.Error.Trim(), PowerShellRunner.Summarize(command));
             return null;
         }
         catch (Exception ex)
