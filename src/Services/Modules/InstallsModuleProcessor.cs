@@ -2075,6 +2075,55 @@ namespace ReportMate.WindowsClient.Services.Modules
             return sessions;
         }
 
+        /// <summary>
+        /// One JSON value as a plain object: strings, numbers, booleans, lists and
+        /// dictionaries, nested to any depth. Cimian's items report holds arrays of
+        /// strings as well as arrays of objects, and numbers that are not Int32.
+        /// </summary>
+        internal static object JsonValue(JsonElement value)
+        {
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.String:
+                    return value.GetString() ?? "";
+                case JsonValueKind.Number:
+                    if (value.TryGetInt32(out var i)) return i;
+                    if (value.TryGetInt64(out var l)) return l;
+                    return value.GetDouble();
+                case JsonValueKind.True:
+                    return true;
+                case JsonValueKind.False:
+                    return false;
+                case JsonValueKind.Array:
+                    // An array of objects stays a list of dictionaries, the shape the
+                    // recent_attempts readers expect; any other array is a plain list.
+                    if (value.EnumerateArray().All(e => e.ValueKind == JsonValueKind.Object))
+                    {
+                        var records = new List<Dictionary<string, object>>();
+                        foreach (var element in value.EnumerateArray())
+                        {
+                            records.Add((Dictionary<string, object>)JsonValue(element));
+                        }
+                        return records;
+                    }
+                    var list = new List<object>();
+                    foreach (var element in value.EnumerateArray())
+                    {
+                        list.Add(JsonValue(element));
+                    }
+                    return list;
+                case JsonValueKind.Object:
+                    var map = new Dictionary<string, object>();
+                    foreach (var property in value.EnumerateObject())
+                    {
+                        map[property.Name] = JsonValue(property.Value);
+                    }
+                    return map;
+                default:
+                    return "";
+            }
+        }
+
         private List<Dictionary<string, object>> ReadCimianItemsReport(string filePath)
         {
             var items = new List<Dictionary<string, object>>();
@@ -2111,41 +2160,17 @@ namespace ReportMate.WindowsClient.Services.Modules
                 
                 foreach (var itemElement in document.RootElement.EnumerateArray())
                 {
+                    if (itemElement.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
                     var item = new Dictionary<string, object>();
-                    
                     foreach (var property in itemElement.EnumerateObject())
                     {
-                        switch (property.Value.ValueKind)
-                        {
-                            case JsonValueKind.String:
-                                item[property.Name] = property.Value.GetString() ?? "";
-                                break;
-                            case JsonValueKind.Number:
-                                item[property.Name] = property.Value.GetInt32();
-                                break;
-                            case JsonValueKind.True:
-                            case JsonValueKind.False:
-                                item[property.Name] = property.Value.GetBoolean();
-                                break;
-                            case JsonValueKind.Array:
-                                var arrayItems = new List<Dictionary<string, object>>();
-                                foreach (var arrayElement in property.Value.EnumerateArray())
-                                {
-                                    var arrayItem = new Dictionary<string, object>();
-                                    foreach (var arrayProp in arrayElement.EnumerateObject())
-                                    {
-                                        arrayItem[arrayProp.Name] = arrayProp.Value.GetString() ?? "";
-                                    }
-                                    arrayItems.Add(arrayItem);
-                                }
-                                item[property.Name] = arrayItems;
-                                break;
-                            default:
-                                item[property.Name] = property.Value.ToString();
-                                break;
-                        }
+                        item[property.Name] = JsonValue(property.Value);
                     }
-                    
+
                     items.Add(item);
                 }
             }
