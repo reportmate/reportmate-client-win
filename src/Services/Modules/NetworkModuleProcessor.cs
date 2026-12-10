@@ -1264,9 +1264,7 @@ try {
                 var vpnOutput = await _wmiHelperService.ExecutePowerShellCommandAsync(vpnCommand);
                 if (!string.IsNullOrEmpty(vpnOutput) && vpnOutput.Trim() != "[]")
                 {
-                    var vpnConnections = System.Text.Json.JsonSerializer.Deserialize(
-                        vpnOutput, 
-                        ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.ListDictionaryStringObject);
+                    var vpnConnections = ReportMate.WindowsClient.Services.PowerShellJson.ParseObjectList(vpnOutput);
 
                     if (vpnConnections != null)
                     {
@@ -1410,9 +1408,7 @@ try {
                 var statisticsOutput = await _wmiHelperService.ExecutePowerShellCommandAsync(statisticsCommand);
                 if (!string.IsNullOrEmpty(statisticsOutput) && statisticsOutput.Trim() != "[]")
                 {
-                    var vpnStatistics = System.Text.Json.JsonSerializer.Deserialize(
-                        statisticsOutput, 
-                        ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.ListDictionaryStringObject);
+                    var vpnStatistics = ReportMate.WindowsClient.Services.PowerShellJson.ParseObjectList(statisticsOutput);
 
                     if (vpnStatistics != null)
                     {
@@ -1782,9 +1778,7 @@ try {
                 
                 if (!string.IsNullOrEmpty(adapterOutput) && adapterOutput.Trim() != "[]")
                 {
-                    var adapterData = System.Text.Json.JsonSerializer.Deserialize(
-                        adapterOutput, 
-                        ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.ListDictionaryStringObject);
+                    var adapterData = ReportMate.WindowsClient.Services.PowerShellJson.ParseObjectList(adapterOutput);
 
                     if (adapterData != null)
                     {

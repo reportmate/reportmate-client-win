@@ -64,17 +64,18 @@ namespace ReportMate.WindowsClient.DataProcessing
             {
                 _logger.LogInformation($"Uploading device data for: {deviceData.BasicInfo.Name}");
 
-                var payload = new
+                var payload = new Dictionary<string, object>
                 {
-                    deviceId = deviceData.DeviceId,
-                    data = deviceData,
-                    timestamp = DateTime.UtcNow
+                    ["deviceId"] = deviceData.DeviceId,
+                    ["data"] = deviceData,
+                    ["timestamp"] = DateTime.UtcNow.ToString("O")
                 };
 
                 var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions
                 {
                     PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                    WriteIndented = false
+                    WriteIndented = false,
+                    TypeInfoResolver = ReportMate.WindowsClient.Models.ReportMateJsonContext.Default
                 });
 
                 var content = new StringContent(json, Encoding.UTF8, "application/json");
@@ -149,7 +150,8 @@ namespace ReportMate.WindowsClient.DataProcessing
                 var json = JsonSerializer.Serialize(deviceData, new JsonSerializerOptions
                 {
                     PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                    WriteIndented = true
+                    WriteIndented = true,
+                    TypeInfoResolver = ReportMate.WindowsClient.Models.ReportMateJsonContext.Default
                 });
 
                 await System.IO.File.WriteAllTextAsync(filepath, json);
