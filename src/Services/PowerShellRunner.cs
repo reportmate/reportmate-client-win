@@ -34,8 +34,18 @@ public static class PowerShellRunner
                 return string.IsNullOrEmpty(result) ? null : result;
             }
 
+            if (string.IsNullOrWhiteSpace(run.Error))
+            {
+                // powershell -Command exits 1 when its last command raised any error, even one
+                // silenced with -ErrorAction SilentlyContinue. With nothing on stderr the script
+                // did not fail; keep what it printed.
+                logger.LogDebug("PowerShell command exited {ExitCode} with no error output (command: {Command})", run.ExitCode, Summarize(command));
+                var output = run.Output.Trim();
+                return string.IsNullOrEmpty(output) ? null : output;
+            }
+
             logger.LogWarning("PowerShell command failed with exit code {ExitCode}: {Error} (command: {Command})",
-                run.ExitCode, string.IsNullOrWhiteSpace(run.Error) ? "no error output" : run.Error.Trim(), Summarize(command));
+                run.ExitCode, run.Error.Trim(), Summarize(command));
             return null;
         }
         catch (Exception ex)
@@ -48,9 +58,18 @@ public static class PowerShellRunner
     /// <summary>The first line of a script, enough to tell which call timed out.</summary>
     internal static string Summarize(string command)
     {
-        var line = command.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        var lines = command.Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(l => l.Trim())
-            .FirstOrDefault(l => l.Length > 0) ?? string.Empty;
+            .Where(l => l.Length > 0)
+            .ToList();
+        // Skip scaffolding such as "try {" or preference assignments so the line names the work.
+        var line = lines.FirstOrDefault(l => !IsScaffolding(l)) ?? lines.FirstOrDefault() ?? string.Empty;
         return line.Length > 120 ? line[..120] + "..." : line;
     }
+
+    private static bool IsScaffolding(string line) =>
+        line is "{" or "}" or "try {" or "try" or "} catch {" or "param(" ||
+        line.StartsWith("$ErrorActionPreference", StringComparison.OrdinalIgnoreCase) ||
+        line.StartsWith("$ProgressPreference", StringComparison.OrdinalIgnoreCase) ||
+        line.StartsWith("#", StringComparison.Ordinal);
 }

@@ -321,8 +321,18 @@ public class WmiHelperService : IWmiHelperService
                 return string.IsNullOrEmpty(result) ? null : result;
             }
 
+            if (string.IsNullOrWhiteSpace(run.Error))
+            {
+                // powershell -Command exits 1 when its last command raised any error, even one
+                // silenced with -ErrorAction SilentlyContinue. With nothing on stderr the script
+                // did not fail; keep what it printed.
+                _logger.LogDebug("PowerShell command exited {ExitCode} with no error output (command: {Command})", run.ExitCode, PowerShellRunner.Summarize(command));
+                var output = run.Output.Trim();
+                return string.IsNullOrEmpty(output) ? null : output;
+            }
+
             _logger.LogWarning("PowerShell command failed with exit code {ExitCode}: {Error} (command: {Command})",
-                run.ExitCode, string.IsNullOrWhiteSpace(run.Error) ? "no error output" : run.Error.Trim(), PowerShellRunner.Summarize(command));
+                run.ExitCode, run.Error.Trim(), PowerShellRunner.Summarize(command));
             return null;
         }
         catch (Exception ex)

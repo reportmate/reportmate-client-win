@@ -128,3 +128,13 @@ public class ReflectionDisabledSerializationTests
         Assert.Equal("v", JsonSerializer.Deserialize(json, ReportMateJsonContext.Default.DictionaryStringString)!["k"]);
     }
 }
+
+public class PowerShellSummaryTests
+{
+    [Fact]
+    public void SummarySkipsScaffoldingLines()
+    {
+        var script = "$ProgressPreference = 'SilentlyContinue'\ntry {\n    Get-NetAdapter | ConvertTo-Json\n} catch {}";
+        Assert.Equal("Get-NetAdapter | ConvertTo-Json", ReportMate.WindowsClient.Services.PowerShellRunner.Summarize(script));
+    }
+}
