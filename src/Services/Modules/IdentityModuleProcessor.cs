@@ -185,11 +185,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                 if (!string.IsNullOrEmpty(result))
                 {
                     var trimmedResult = result.Trim();
-                    var jsonStart = trimmedResult.IndexOf('[');
-                    if (jsonStart < 0)
-                    {
-                        jsonStart = trimmedResult.IndexOf('{');
-                    }
+                    var jsonStart = FindJsonStart(trimmedResult);
 
                     if (jsonStart >= 0)
                     {
@@ -360,11 +356,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                 if (!string.IsNullOrEmpty(result))
                 {
                     var trimmedResult = result.Trim();
-                    var jsonStart = trimmedResult.IndexOf('[');
-                    if (jsonStart < 0)
-                    {
-                        jsonStart = trimmedResult.IndexOf('{');
-                    }
+                    var jsonStart = FindJsonStart(trimmedResult);
 
                     if (jsonStart >= 0)
                     {
@@ -486,11 +478,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                 if (!string.IsNullOrEmpty(result))
                 {
                     var trimmedResult = result.Trim();
-                    var jsonStart = trimmedResult.IndexOf('[');
-                    if (jsonStart < 0)
-                    {
-                        jsonStart = trimmedResult.IndexOf('{');
-                    }
+                    var jsonStart = FindJsonStart(trimmedResult);
 
                     if (jsonStart >= 0)
                     {
@@ -693,11 +681,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                 if (!string.IsNullOrEmpty(result))
                 {
                     var trimmedResult = result.Trim();
-                    var jsonStart = trimmedResult.IndexOf('[');
-                    if (jsonStart < 0)
-                    {
-                        jsonStart = trimmedResult.IndexOf('{');
-                    }
+                    var jsonStart = FindJsonStart(trimmedResult);
 
                     if (jsonStart >= 0)
                     {
@@ -874,9 +858,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                 if (!string.IsNullOrEmpty(result))
                 {
                     var trimmedResult = result.Trim();
-                    var jsonStart = trimmedResult.IndexOf('[');
-                    if (jsonStart < 0)
-                        jsonStart = trimmedResult.IndexOf('{');
+                    var jsonStart = FindJsonStart(trimmedResult);
 
                     if (jsonStart >= 0)
                     {
@@ -2255,5 +2237,16 @@ try {
         }
 
         #endregion
+
+        // The first '[' or '{', whichever comes first. A lone record is a '{'
+        // object whose array fields hold a '[' that must not be taken for the start.
+        internal static int FindJsonStart(string text)
+        {
+            var arrayStart = text.IndexOf('[');
+            var objectStart = text.IndexOf('{');
+            if (arrayStart < 0) return objectStart;
+            if (objectStart < 0) return arrayStart;
+            return Math.Min(arrayStart, objectStart);
+        }
     }
 }
