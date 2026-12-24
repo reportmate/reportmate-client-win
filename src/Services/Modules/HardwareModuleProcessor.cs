@@ -3454,6 +3454,8 @@ try {
                 if (!File.Exists(_storageAnalysisCachePath))
                     return null;
 
+                // The installer resets permissions under the data folder.
+                StorageQueryPolicy.RestrictToAdministrators(_storageAnalysisCachePath);
                 var json = File.ReadAllText(_storageAnalysisCachePath);
                 var cached = JsonSerializer.Deserialize(json, ReportMateJsonContext.Default.ListDirectoryInformation);
                 
@@ -3487,7 +3489,7 @@ try {
                 // Reflection-based serialization is disabled in this build, so the cache
                 // goes through the source-generated context or it never gets written.
                 var json = JsonSerializer.Serialize(analysis, ReportMateJsonContext.Default.ListDirectoryInformation);
-                File.WriteAllText(_storageAnalysisCachePath, json);
+                StorageQueryPolicy.WriteCache(_storageAnalysisCachePath, json);
                 
                 _logger.LogInformation("Saved storage analysis cache with {Count} items", analysis.Count);
             }
@@ -3777,6 +3779,9 @@ try {
             // Add large files to appropriate directories
             foreach (var rootDir in storage.RootDirectories)
             {
+                // A volume-root group that names no folder exists only to say what was not read.
+                if (rootDir.Subdirectories.Count == 0 && rootDir.Path == Path.GetPathRoot(rootDir.Path)) continue;
+
                 var relevantFiles = largeFilesList.Where(f => f.Path.StartsWith(rootDir.Path, StringComparison.OrdinalIgnoreCase)).ToList();
                 rootDir.LargeFiles.AddRange(relevantFiles);
             }

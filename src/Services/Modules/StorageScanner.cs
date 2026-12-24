@@ -15,6 +15,9 @@ namespace ReportMate.WindowsClient.Services.Modules
     /// followed, online-only cloud content is neither opened nor counted, and the whole
     /// scan stops at a time budget. A folder that could not be read in full says so in
     /// <see cref="DirectoryInformation.MeasurementStatus"/>.
+    ///
+    /// Inside a user profile only well-known folders are named. Everything else there
+    /// is added up into one "Other" entry, so personal folder names never leave the computer.
     /// </summary>
     public static class StorageScanner
     {
@@ -29,6 +32,17 @@ namespace ReportMate.WindowsClient.Services.Modules
 
         private const long ListThreshold = 10L * 1024 * 1024;
         private const long ProfileFolderThreshold = 1024 * 1024;
+        private const long ProfileCacheThreshold = 100L * 1024 * 1024;
+        private const int MaxListedSubfolders = 50;
+        private const string Rest = "Other";
+
+        private static readonly string[] ProfileFolders =
+        {
+            "Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music", "AppData",
+            "OneDrive", "Dropbox", "Favorites", "Saved Games", ".nuget", ".vscode"
+        };
+
+        private static readonly string[] ProfileCaches = { ".cache", ".npm", ".cargo", ".gradle", ".m2", ".docker", ".local" };
 
         private const FileAttributes RecallOnOpen = (FileAttributes)0x00040000;
         private const FileAttributes RecallOnDataAccess = (FileAttributes)0x00400000;
@@ -68,6 +82,7 @@ namespace ReportMate.WindowsClient.Services.Modules
             var driveRoot = volumeRoot.TrimEnd('\\');
             var roots = new List<DirectoryInformation>();
             var others = new List<DirectoryInformation>();
+            var allOthers = new List<DirectoryInformation>();
 
             for (var i = 0; i < folders.Count; i++)
             {
@@ -79,29 +94,32 @@ namespace ReportMate.WindowsClient.Services.Modules
                 var share = TimeSpan.FromTicks(Math.Max(0, (budget - now).Ticks) / (folders.Count - i));
                 var entry = Measure(folder, isUsers ? 2 : isMain ? 1 : 0, now + share, elapsed, list);
 
+                if (isUsers) HidePersonalNames(entry);
+                else if (isMain) ListLargeSubfolders(entry);
+
                 Describe(entry, isMain ? CategoryOf(folder.Name) : DirectoryCategory.Other, isMain ? 2 : 1,
                     driveRoot, capacity, formatSize, isUsers);
 
                 if (isMain) roots.Add(entry);
-                else if (entry.Size >= ListThreshold || entry.MeasurementStatus != Complete) others.Add(entry);
+                else
+                {
+                    allOthers.Add(entry);
+                    // Small folders and these two count in the total without being named.
+                    if (entry.Size > ListThreshold && folder.Name is not ("$Recycle.Bin" or "System Volume Information"))
+                        others.Add(entry);
+                }
             }
 
-            if (others.Count > 0)
+            if (others.Count > 0 || allOthers.Any(d => d.MeasurementStatus != Complete))
             {
-                var group = new DirectoryInformation
-                {
-                    Name = "Other Directories",
-                    Path = volumeRoot,
-                    Depth = 1,
-                    DriveRoot = driveRoot,
-                    Category = DirectoryCategory.Other,
-                    Size = others.Sum(d => d.Size),
-                    FileCount = others.Sum(d => d.FileCount),
-                    SubdirectoryCount = others.Count,
-                    LastModified = others.Max(d => d.LastModified),
-                    MeasurementStatus = others.All(d => d.MeasurementStatus == Complete) ? Complete : Partial,
-                    Subdirectories = others.OrderByDescending(d => d.Size).ToList()
-                };
+                var group = Sum("Other Directories", volumeRoot, allOthers);
+                group.Depth = 1;
+                group.DriveRoot = driveRoot;
+                group.Category = DirectoryCategory.Other;
+                group.SubdirectoryCount = others.Count;
+                if (group.MeasurementStatus == Unknown && allOthers.Any(d => d.MeasurementStatus != Unknown))
+                    group.MeasurementStatus = Partial;
+                group.Subdirectories = others.OrderByDescending(d => d.Size).ToList();
                 Label(group, capacity, formatSize);
                 roots.Add(group);
             }
@@ -123,6 +141,101 @@ namespace ReportMate.WindowsClient.Services.Modules
                     device.StorageAnalysisEnabled = false;
                 }
             }
+        }
+
+        private static void ListLargeSubfolders(DirectoryInformation folder) =>
+            folder.Subdirectories = folder.Subdirectories
+                .Where(d => d.Size > ListThreshold)
+                .OrderByDescending(d => d.Size)
+                .Take(MaxListedSubfolders)
+                .ToList();
+
+        private static void HidePersonalNames(DirectoryInformation users)
+        {
+            var unnamed = new List<DirectoryInformation>();
+            var profiles = new List<DirectoryInformation>();
+
+            foreach (var profile in users.Subdirectories)
+            {
+                if (profile.Name.StartsWith('.') || profile.Name.Equals("Default", StringComparison.OrdinalIgnoreCase))
+                {
+                    unnamed.Add(profile);
+                    continue;
+                }
+
+                NameKnownFolders(profile, named: !profile.Name.Equals("Public", StringComparison.OrdinalIgnoreCase));
+                profiles.Add(profile);
+            }
+
+            if (unnamed.Count > 0) profiles.Add(Sum(Rest, Path.Combine(users.Path, Rest), unnamed));
+            users.Subdirectories = profiles;
+        }
+
+        /// <summary>Keeps the well-known folders of a profile and adds up everything else.</summary>
+        private static void NameKnownFolders(DirectoryInformation profile, bool named)
+        {
+            var children = profile.Subdirectories;
+            profile.Subdirectories = new List<DirectoryInformation>();
+            if (profile.MeasurementStatus == Unknown) return;
+
+            var known = new List<DirectoryInformation>();
+            var unnamed = new List<DirectoryInformation>();
+
+            foreach (var group in children.GroupBy(d => named ? KnownName(d.Name) : null))
+            {
+                if (group.Key == null)
+                {
+                    unnamed.AddRange(group);
+                    continue;
+                }
+
+                var isCache = ProfileCaches.Contains(group.Key);
+                // The path is rebuilt from the known name: a synced folder's own name
+                // carries the organization or person it belongs to.
+                var entry = Sum(
+                    isCache ? group.Key.TrimStart('.') + " (cache)" : group.Key,
+                    Path.Combine(profile.Path, group.Key),
+                    group.ToList());
+
+                if (entry.Size > (isCache ? ProfileCacheThreshold : ProfileFolderThreshold)) known.Add(entry);
+                else unnamed.AddRange(group);
+            }
+
+            // What the folders do not account for is the loose files in the profile.
+            var rest = Sum(Rest, Path.Combine(profile.Path, Rest), unnamed);
+            rest.Size = profile.Size - known.Sum(d => d.Size);
+            rest.FileCount = profile.FileCount - known.Sum(d => d.FileCount);
+            var incomplete = unnamed.Any(d => d.MeasurementStatus != Complete)
+                || (profile.MeasurementStatus != Complete && known.All(d => d.MeasurementStatus == Complete));
+            rest.MeasurementStatus = !incomplete ? Complete : rest.Size > 0 || rest.FileCount > 0 ? Partial : Unknown;
+
+            if (rest.Size > 0 || rest.FileCount > 0 || incomplete) known.Add(rest);
+            profile.Subdirectories = known;
+        }
+
+        private static string? KnownName(string folder)
+        {
+            if (folder.StartsWith("OneDrive - ", StringComparison.OrdinalIgnoreCase)) return "OneDrive";
+            if (folder.StartsWith("Dropbox (", StringComparison.OrdinalIgnoreCase)) return "Dropbox";
+            return ProfileFolders.Concat(ProfileCaches)
+                .FirstOrDefault(k => k.Equals(folder, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static DirectoryInformation Sum(string name, string path, List<DirectoryInformation> parts)
+        {
+            var sum = new DirectoryInformation
+            {
+                Name = name,
+                Path = path,
+                Size = parts.Sum(d => d.Size),
+                FileCount = parts.Sum(d => d.FileCount),
+                SubdirectoryCount = parts.Sum(d => d.SubdirectoryCount),
+                LastModified = parts.Count > 0 ? parts.Max(d => d.LastModified) : default
+            };
+            sum.MeasurementStatus =
+                parts.All(d => d.MeasurementStatus == Complete) ? Complete :
+                sum.Size > 0 || sum.FileCount > 0 ? Partial : Unknown;
+            return sum;
         }
 
         private sealed class Node
@@ -234,15 +347,10 @@ namespace ReportMate.WindowsClient.Services.Modules
             entry.DriveRoot = driveRoot;
             Label(entry, capacity, formatSize);
 
-            var threshold = childrenAreProfiles ? 0 : isProfile ? ProfileFolderThreshold : ListThreshold;
-            entry.Subdirectories = entry.Subdirectories
-                .Where(d => d.Size >= threshold || d.MeasurementStatus != Complete)
-                .OrderByDescending(d => d.Size)
-                .ToList();
-
+            entry.Subdirectories = entry.Subdirectories.OrderByDescending(d => d.Size).ToList();
             foreach (var child in entry.Subdirectories)
             {
-                Describe(child, isProfile ? CategoryOfProfileFolder(child.Name) : category, depth + 1,
+                Describe(child, isProfile ? CategoryOfProfileFolder(Path.GetFileName(child.Path)) : category, depth + 1,
                     driveRoot, capacity, formatSize, false, childrenAreProfiles);
             }
         }
@@ -270,9 +378,9 @@ namespace ReportMate.WindowsClient.Services.Modules
         private static DirectoryCategory CategoryOfProfileFolder(string name) => name.ToLowerInvariant() switch
         {
             "desktop" or "documents" or "downloads" or "favorites" => DirectoryCategory.Documents,
-            var n when n.StartsWith("onedrive") || n.StartsWith("dropbox") => DirectoryCategory.Documents,
+            "onedrive" or "dropbox" => DirectoryCategory.Documents,
             "pictures" or "videos" or "music" => DirectoryCategory.Media,
-            "appdata" or ".cache" or ".npm" or ".cargo" or ".nuget" or ".gradle" or ".m2" => DirectoryCategory.Cache,
+            "appdata" or ".cache" or ".npm" or ".cargo" or ".nuget" or ".gradle" or ".m2" or ".docker" or ".local" => DirectoryCategory.Cache,
             _ => DirectoryCategory.Users
         };
 

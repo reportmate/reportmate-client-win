@@ -2,6 +2,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
 
 namespace ReportMate.WindowsClient.Services.Modules
 {
@@ -37,6 +40,31 @@ namespace ReportMate.WindowsClient.Services.Modules
 
         public static DateTime? LastAnalysisTime() =>
             File.Exists(CachePath) ? File.GetLastWriteTimeUtc(CachePath) : null;
+
+        /// <summary>Writes the cache so that only SYSTEM and Administrators can read it.</summary>
+        public static void WriteCache(string path, string json)
+        {
+            // A new file takes its permissions as it is created, so it is never readable by others.
+            File.Delete(path);
+            using var stream = new FileInfo(path).Create(
+                FileMode.CreateNew, FileSystemRights.Write, FileShare.None, 4096, FileOptions.None, AdministratorsOnly());
+            stream.Write(Encoding.UTF8.GetBytes(json));
+        }
+
+        public static void RestrictToAdministrators(string path) =>
+            new FileInfo(path).SetAccessControl(AdministratorsOnly());
+
+        private static FileSecurity AdministratorsOnly()
+        {
+            var security = new FileSecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            foreach (var sid in new[] { WellKnownSidType.LocalSystemSid, WellKnownSidType.BuiltinAdministratorsSid })
+            {
+                security.AddAccessRule(new FileSystemAccessRule(
+                    new SecurityIdentifier(sid, null), FileSystemRights.FullControl, AccessControlType.Allow));
+            }
+            return security;
+        }
 
         private static string CacheFile(string name) => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
