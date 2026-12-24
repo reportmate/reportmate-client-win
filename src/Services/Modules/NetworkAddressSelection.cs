@@ -13,6 +13,38 @@ namespace ReportMate.WindowsClient.Services.Modules
     /// </summary>
     public static class NetworkAddressSelection
     {
+        /// <summary>
+        /// Names the tunnel interfaces that Windows itself runs: Teredo, 6to4 and
+        /// ISATAP, and any tunnel that has only a link-local IPv6 address and so
+        /// carries no connection.
+        /// </summary>
+        public static HashSet<string> BuiltInTunnelInterfaces(IEnumerable<(string Interface, string Address)> rows)
+        {
+            return rows
+                .Where(row => row.Interface.Length > 0)
+                .GroupBy(row => row.Interface, StringComparer.OrdinalIgnoreCase)
+                .Where(group =>
+                {
+                    var addresses = group
+                        .Select(row => IPAddress.TryParse(row.Address, out var parsed) ? parsed : null)
+                        .OfType<IPAddress>()
+                        .ToList();
+                    return addresses.Any(IsTransitionAddress)
+                        || (addresses.Count > 0 && addresses.All(address => address.IsIPv6LinkLocal));
+                })
+                .Select(group => group.Key)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static bool IsTransitionAddress(IPAddress address)
+        {
+            if (address.AddressFamily != AddressFamily.InterNetworkV6) return false;
+            var bytes = address.GetAddressBytes();
+            return address.IsIPv6Teredo
+                || (bytes[0] == 0x20 && bytes[1] == 0x02)                                  // 6to4, 2002::/16
+                || ((bytes[8] | 0x02) == 0x02 && bytes[9] == 0 && bytes[10] == 0x5e && bytes[11] == 0xfe); // ISATAP
+        }
+
         public static List<string> Normalize(IEnumerable<string?> addresses)
         {
             return addresses

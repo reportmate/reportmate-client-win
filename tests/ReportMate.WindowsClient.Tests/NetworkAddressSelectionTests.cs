@@ -18,6 +18,30 @@ namespace ReportMate.WindowsClient.Tests
             Assert.Equal("10.16.2.19", NetworkAddressSelection.SelectManagementAddress(local, resolved));
         }
 
+        [Theory]
+        [InlineData("2001:0:c000:201:10ec:1711:38c3:8835", "fe80::10ec:1711:38c3:8835")]
+        [InlineData("2002:c000:201::1", null)]
+        [InlineData("fe80::5efe:192.0.2.1", null)]
+        [InlineData("2001:db8::200:5efe:192.0.2.1", null)]
+        [InlineData("fe80::1", null)]
+        public void Windows_own_tunnels_are_not_vpns(string address, string? second)
+        {
+            var rows = new[] { ("12", address), ("12", second ?? address) };
+
+            Assert.Contains("12", NetworkAddressSelection.BuiltInTunnelInterfaces(rows));
+        }
+
+        [Theory]
+        [InlineData("10.8.0.2")]
+        [InlineData("2001:db8::2")]
+        [InlineData("fd00::2")]
+        public void A_tunnel_with_its_own_address_is_kept(string address)
+        {
+            var rows = new[] { ("7", address), ("7", "fe80::1"), ("12", "2001:0:c000:201::1") };
+
+            Assert.DoesNotContain("7", NetworkAddressSelection.BuiltInTunnelInterfaces(rows));
+        }
+
         [Fact]
         public void Stale_dns_answer_is_not_promoted()
         {
