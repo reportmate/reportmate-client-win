@@ -2,7 +2,9 @@
 
 ReportMate Client side Windows installer for gathering endpoint telemetry for monitoring dashboard using `osquery`.
 
-Written in C# .NET 8. Designed to run on its own or as a postflight script after Cimian's managed software update process. It collects detailed device information using `osquery` and securely transmits it to the ReportMate API.
+Written in C# on .NET 10. Designed to run on its own or as a postflight script after Cimian's managed software update process. It collects detailed device information using `osquery`, WMI, the registry and PowerShell, and transmits it to the ReportMate API.
+
+Full documentation lives in the [wiki](https://github.com/reportmate/reportmate-client-win/wiki). This README covers the essentials.
 
 ## Quick Start
 
@@ -10,28 +12,36 @@ Written in C# .NET 8. Designed to run on its own or as a postflight script after
 
 The project includes a unified PowerShell 7 build script that handles all package types:
 
+Build everything with an auto-generated date version:
+
 ```powershell
-# Simple build with auto-generated date version
-.\build.ps1 -Sign
+.\build.ps1
+```
 
-# Build specific version
-.\build.ps1 -Version "2024.06.27" -Sign
+Build a specific version:
 
-# Clean build for release
-.\build.ps1 -Clean -Version "2024.06.27" -ApiUrl "https://api.reportmate.com" -Sign
+```powershell
+.\build.ps1 -Version "2026.09.03.1430"
+```
+
+Clean build with signing forced on:
+
+```powershell
+.\build.ps1 -Clean -Version "2026.09.03.1430" -Sign
 ```
 
 **📋 Prerequisites:**
-- PowerShell 7+ ([Download](https://github.com/PowerShell/PowerShell/releases))
-- .NET 8.0 SDK ([Download](https://dotnet.microsoft.com/download))
-- WiX Toolset v3.11 for MSI creation ([Download](https://wixtoolset.org/releases/))
+- PowerShell 7+ ([Download](https://github.com/PowerShell/PowerShell/releases)) — the script refuses to run on Windows PowerShell 5.1
+- .NET 10 SDK ([Download](https://dotnet.microsoft.com/download))
+- `cimipkg` for MSI and NUPKG creation — downloaded automatically by `build.ps1` if it is not on `PATH`, in the repo root or in `release/`
+- NuGet CLI (`nuget`) on `PATH` — `cimipkg` calls it to pack the NUPKG
 
-**📦 Output:** Three deployment packages in `build/output/`
-- `ReportMate-{version}.msi` - Enterprise MSI installer
-- `ReportMate-{version}.nupkg` - Chocolatey/Cimian package  
+**📦 Output:** Three deployment packages in `release/`
+- `ReportMate-{version}.msi` - Enterprise MSI installer (primary artifact)
+- `ReportMate-{version}.nupkg` - Chocolatey/Cimian package
 - `ReportMate-{version}.zip` - Manual installation archive
 
-See [BUILD.md](BUILD.md) for detailed build instructions and troubleshooting.
+See [BUILD.md](BUILD.md) and the [Building and Releasing](https://github.com/reportmate/reportmate-client-win/wiki/Building-and-Releasing) wiki page for detailed build instructions and troubleshooting.
 
 Development guide: [wiki](wiki/README.md)
 
@@ -41,31 +51,31 @@ The project uses a unified package structure that supports all deployment format
 
 ```
 reportmate-client-win/
-├── src/                    # C# source code
-├── build/                  # Build outputs and legacy scripts
-│   ├── output/            # Generated packages (MSI, NUPKG, ZIP)
-│   ├── publish/           # .NET publish output
-│   └── legacy/            # Legacy build scripts (deprecated)
+├── src/                    # C# source for managedreportsrunner.exe
+│   ├── App/                  # WinUI app, Managed Reports Runner.exe
+│   └── Shared/               # Code shared by the runner and the app
+├── resources/              # ADMX policy template
+├── usagetracker/           # C# source code for usagetracker.exe
+├── tests/                  # xUnit test project
+├── build/                  # Packaging inputs
+│   ├── nupkg/             # cimipkg project for the NUPKG
+│   │   ├── build-info.yaml   # Package metadata ({{VERSION}} substituted at build time)
+│   │   ├── reportmate.nuspec
+│   │   └── scripts/          # preinstall.ps1, postinstall.ps1
+│   ├── pkg/               # cimipkg project for the MSI
+│   │   ├── build-info.yaml
+│   │   └── scripts/          # preinstall.ps1, postinstall.ps1
+│   └── resources/         # Payload assets shared by both packages
+│       ├── osquery/          # Modular osquery configuration
+│       ├── module-schedules.json
+│       ├── cimian-postflight.ps1
+│       ├── install-tasks.ps1
+│       └── uninstall-tasks.ps1
 ├── build.ps1              # 🚀 Unified build script (PowerShell 7)
 ├── BUILD.md               # Detailed build documentation
-├── nupkg/                 # Package structure (populated by build)
-│   ├── build-info.yaml   # Package metadata
-│   ├── payload/
-│   │   ├── Program Files/
-│   │   │   ├── Cimian/
-│   │   │   │   └── postflight.ps1     # Cimian integration
-│   │   │   └── ReportMate/
-│   │   │       ├── managedreportsrunner.exe         # Main executable
-│   │   │       └── version.txt        # Build info
-│   │   └── ProgramData/
-│   │       └── ManagedReports/
-│   │           ├── appsettings.yaml   # Working config
-│   │           ├── appsettings.template.yaml  # Enterprise template
-│   │           └── queries.json       # OSQuery definitions
-│   └── scripts/
-│       ├── preinstall.ps1   # Pre-installation script
-│       └── postinstall.ps1  # Post-installation script
-└── .github/workflows/       # CI/CD automation
+├── .publish/              # .NET publish output (generated)
+├── release/               # Generated packages (generated)
+└── .github/workflows/     # CI/CD automation (ci.yml, release.yml)
 ```
 
 ## Installation Locations
@@ -74,75 +84,64 @@ After deployment, files are organized following Windows conventions:
 
 ### Binaries (`C:\Program Files\ReportMate\`)
 
-- `managedreportsrunner.exe` - Main ReportMate executable
+- `managedreportsrunner.exe` - Main ReportMate executable (added to the machine `PATH` by the installer)
+- `Managed Reports Runner.exe` - Settings, run and log window, with its Windows App SDK runtime files (the installer adds a Start Menu shortcut)
+- `usagetracker.exe` - Per-user session companion that records application foreground and active time
+- `speedtest.exe` - Ookla Speedtest CLI, used by the network module
+- `appsettings.yaml` / `appsettings.template.yaml` - Configuration seeds, copied to `ProgramData` at install time
+- `uninstall-tasks.ps1` - Removes the scheduled tasks
+- `module-schedules.json` - Module-to-schedule mapping used to register the scheduled tasks
+- `osquery/` - Query packs, copied to `ProgramData` at install time
 - `version.txt` - Build and version information
 
 ### Working Data (`C:\ProgramData\ManagedReports\`)
 
-- `appsettings.yaml` - Active configuration file (editable)
-- `appsettings.template.yaml` - Enterprise template configuration (CSP/OMA-URI manageable)
+- `appsettings.yaml` - Legacy settings file, the lowest layer above the built-in defaults
+- `appsettings.template.yaml` - Reference copy; the client does not read it
 - `osquery/` - Modular osquery configuration directory
   - `enabled-modules.json` - Module configuration
-  - `modules/` - Individual module query files
-    - `hardware.json` - Hardware detection queries
-    - `system.json` - OS and system queries
-    - `network.json` - Network configuration queries
-    - `security.json` - Security feature queries
-    - `applications.json` - Software inventory queries
-    - `inventory.json` - Device identification queries
-- Cache and log files (created at runtime)
+  - `modules/` - Individual module query files: `applications.json`, `hardware.json`, `identity.json`, `installs.json`, `inventory.json`, `management.json`, `network.json`, `peripherals.json`, `security.json`, `system.json`
+- `config/`, `logs/`, `cache/`, `data/` - Created by the installer and populated at runtime
+- `usagetracker/` - The one folder signed-in users can write to, for the usage tracker
+
+The installer limits `C:\ProgramData\ManagedReports` to SYSTEM and Administrators (full control) and Users (read), apart from `usagetracker/`.
 
 ### Cimian Integration (`C:\Program Files\Cimian\`)
 
-- `postflight.ps1` - Executed by Cimian after software updates
+- `postflight.ps1` - Executed by Cimian after software updates; runs the `inventory` and `installs` modules
+
+### Scheduled Tasks
+
+The installer registers four collection tasks that run as SYSTEM, plus `ReportMate User Session Tracker`, which starts `usagetracker.exe` in the signed-in user's session at logon and daily at 09:00.
+
+| Task | Runs | Modules |
+|---|---|---|
+| `ReportMate Hourly Collection` | Every hour | `security`, `network`, `management`, `identity`, `hardware` (quick storage) |
+| `ReportMate 4-Hourly Collection` | Every 4 hours | `applications`, `inventory`, `system`, `peripherals` |
+| `ReportMate Daily Collection` | Daily from 09:00 | `hardware` (deep storage) |
+| `ReportMate All Modules Collection` | Daily from 04:00 | Full collection (quick storage) |
+
+Each collection task has a random delay. Schedules come from `build/resources/module-schedules.json`. Right after install, the MSI also sends a `--hello` and then a forced full collection.
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                         ReportMate                             │
-├─────────────────────────────────────────────────────────────────┤
-│ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ │
-│ │   Program   │ │Configuration│ │ Data        │ │   osquery   │ │
-│ │   Main      │ │  Service    │ │ Collection  │ │   Service   │ │
-│ └─────────────┘ └─────────────┘ └─────────────┘ └─────────────┘ │
-│ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ │
-│ │    API      │ │ Device Info │ │  Registry   │ │   Logging   │ │
-│ │  Service    │ │   Service   │ │ Provider    │ │  & Events   │ │
-│ └─────────────┘ └─────────────┘ └─────────────┘ └─────────────┘ │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    Cimian Integration                           │
-├─────────────────────────────────────────────────────────────────┤
-│  managedsoftwareupdate.exe → postflight.ps1 → managedreportsrunner.exe       │
-│                                                                 │
-│  Simple postflight execution - no GUI status integration       │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                     Data Collection                             │
-├─────────────────────────────────────────────────────────────────┤
-│ • System Information (WMI + osquery)                           │
-│ • Security Status (Defender, Firewall, BitLocker)              │
-│ • Hardware Inventory (CPU, Memory, Disks)                      │
-│ • Software Inventory (Programs, Services, Patches)             │
-│ • Network Configuration                                         │
-│ • Event Logs & Security Events                                 │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                   ReportMate API (Azure)                       │
-├─────────────────────────────────────────────────────────────────┤
-│ • Secure HTTPS transmission                                     │
-│ • Authentication & authorization                                │
-│ • Real-time dashboard updates                                   │
-│ • Data storage & analytics                                      │
-└─────────────────────────────────────────────────────────────────┘
+scheduled task or Cimian postflight
+                |
+                v
+    managedreportsrunner.exe
+    SettingsLoader -> module processors (osquery, WMI, registry, PowerShell)
+                |
+                v
+    C:\ProgramData\ManagedReports\cache\<timestamp>\
+                |
+                v
+          ReportMate API
 ```
+
+The modules are `applications`, `hardware`, `identity`, `installs`, `inventory`, `management`, `network`, `peripherals`, `security` and `system`.
+
+See the [Architecture](https://github.com/reportmate/reportmate-client-win/wiki/Architecture) and [Modules](https://github.com/reportmate/reportmate-client-win/wiki/Modules) wiki pages for the run flow and the payload each module emits.
 
 ## Configuration Management
 
@@ -152,11 +151,11 @@ The application uses a configuration hierarchy to support enterprise deployment 
 2. **Policy** (`HKLM\SOFTWARE\Policies\ReportMate`) - Intune CSP / Group Policy
 3. **Machine settings** (`HKLM\SOFTWARE\ReportMate\Settings`) - written by the installer, local administrators and the Managed Reports Runner app
 4. **Legacy registry values** (`HKLM\SOFTWARE\Config\ReportMate`, then the values directly under `HKLM\SOFTWARE\ReportMate`) - deprecated; read only as a fallback
-5. **Environment Variables** (prefix: `REPORTMATE_`) - never override policy
+5. **Environment Variables** (prefix: `REPORTMATE_`, plus `API_URL` and `SERVER_URL` for the API URL) - never override policy, and never supply `Passphrase` or `ApiKey`
 6. **Legacy settings file** (`C:\ProgramData\ManagedReports\appsettings.yaml`) - read only when no non-administrator can change it
 7. **Application Defaults** (Embedded in binary) - Fallback values
 
-Higher priority sources override lower priority ones. Registry keys are read in the 64-bit view. Any setting the runner reads under `ReportMate:` can be set by a policy value of the same name.
+Higher priority sources override lower priority ones; the protected credential store described below sits above the registry keys. Registry keys are read in the 64-bit view. Any setting the runner reads under `ReportMate:` can be set by a policy value of the same name.
 
 MDM sets `HKLM\SOFTWARE\Policies\ReportMate`; the installer and local administrators use `HKLM\SOFTWARE\ReportMate\Settings`. On install or upgrade, any value in a legacy key that Settings lacks is copied into Settings and a deprecation warning is logged. Apart from credentials (below), nothing in the legacy keys is changed or deleted.
 
@@ -166,7 +165,7 @@ The runner runs as SYSTEM, so the installer limits `C:\ProgramData\ManagedReport
 
 ### Policy template (ADMX)
 
-`resources/ReportMate.admx` and `resources/en-US/ReportMate.adml` offer every setting on the app's Prefs tab as a machine policy under `HKLM\SOFTWARE\Policies\ReportMate`. The app disables each one it finds there, so it shows in gray, and the Prefs tab says that settings shown in gray have been configured by a policy.
+`resources/ReportMate.admx` and `resources/en-US/ReportMate.adml` offer the settings on the app's Prefs tab as a machine policy under `HKLM\SOFTWARE\Policies\ReportMate`. The app disables each one it finds there, so it shows in gray, and the Prefs tab says that settings shown in gray have been configured by a policy.
 
 On the Prefs tab every setting that policy does not manage is editable. Edits stay pending until **Save**, which writes them to `HKLM\SOFTWARE\ReportMate\Settings`. When the app is not running as administrator, Save asks for administrator approval and writes the values in a separate elevated run of the app that opens no window. The values reach that run over a one-time named pipe that only the signed-in user, Administrators and SYSTEM can open, so nothing, credentials included, is written to disk. The elevated run re-reads policy and skips every managed setting. If approval is declined, the edits stay pending. **Discard** drops them.
 
@@ -197,105 +196,66 @@ The Prefs tab also lists the scheduled tasks the installer registers. Each row s
 
 ### Enterprise Deployment with CSP/OMA-URI
 
-For enterprise environments, configuration can be managed through:
+MDM sets registry values under `HKLM\SOFTWARE\Policies\ReportMate`; installers and local administrators use `HKLM\SOFTWARE\ReportMate\Settings`.
 
-- **MDM (Intune OMA-URI, Group Policy)**: Set registry values under `HKLM\SOFTWARE\Policies\ReportMate`
-- **Local administrators and installers**: Set registry values under `HKLM\SOFTWARE\ReportMate\Settings`
+In Intune, create a custom Windows configuration profile with one OMA-URI setting per value:
 
-#### Example Complete Configuration
+| OMA-URI | Data type | Example value |
+|---|---|---|
+| `./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/ApiUrl` | String | `https://api.example.com` |
+| `./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/Passphrase` | String | `your-passphrase` |
+| `./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/DeviceId` | String | `WS-0001` |
 
-**Intune Custom Configuration Profile (XML):**
-```xml
-<!-- Intune Custom Configuration Profile -->
-<OMASettings>
-  <OMADevice>
-    <OMAApplicationData>
-      <Name>ReportMate Client Configuration</Name>
-      <OMAConfigurationData>
-        <Item>
-          <Target>./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/ApiUrl</Target>
-          <Data>https://api.reportmate.contoso.com</Data>
-        </Item>
-        <Item>
-          <Target>./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/Passphrase</Target>
-          <Data>your-secure-passphrase</Data>
-        </Item>
-        <Item>
-          <Target>./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/CollectionInterval</Target>
-          <Data>3600</Data>
-        </Item>
-        <Item>
-          <Target>./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/LogLevel</Target>
-          <Data>Information</Data>
-        </Item>
-      </OMAConfigurationData>
-    </OMAApplicationData>
-  </OMADevice>
-</OMASettings>
+Group Policy Preferences can deliver the same values to `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\ReportMate`, as can the ADMX template above.
+
+`CollectionIntervalSeconds` is stored and shown but does not change when the scheduled tasks run. A `LogLevel` value does not change the log verbosity; use `DebugLogging` or `-vvv`.
+
+#### Checking the configuration
+
+```powershell
+Get-ItemProperty -Path "HKLM:\SOFTWARE\Policies\ReportMate", "HKLM:\SOFTWARE\ReportMate\Settings" -ErrorAction SilentlyContinue
 ```
 
-#### Troubleshooting Enterprise Configuration
+```powershell
+& "C:\Program Files\ReportMate\managedreportsrunner.exe" info -v
+```
 
-**Common Issues:**
-
-1. **Registry Access Denied**: Ensure the profile is applied to computer configuration, not user configuration
-2. **Configuration Not Applied**: Check that the device is receiving and processing the policy
-3. **Invalid API URL**: Ensure the URL includes the protocol (https://) and is accessible from the client
-
-**Validation Steps:**
-
-1. Verify registry values are created correctly
-2. Test API connectivity: `managedreportsrunner.exe test`
-3. Check Windows Event Log for ReportMate entries
-4. Review configuration hierarchy: `managedreportsrunner.exe info`
+```powershell
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'ReportMate' } -MaxEvents 10
+```
 
 ## Building and Deployment
 
 ### Development Workflow
 
-1. **Source Code**: All C# source files in `src/`
-2. **Build**: Run `./build/build_exe.sh` to compile and populate `nupkg/payload/`
-3. **Package**: Use PowerShell scripts to create MSI, NUPKG, or ZIP formats
-4. **Deploy**: All formats install to the same standardized Windows locations
-
-### Build Scripts
-
-```bash
-# Cross-platform build (macOS/Linux/Windows)
-./build/build_exe.sh
-
-# Windows-specific package creation
-.\build\build_nupkg.ps1 -Version "1.0.0"
-.\build\build_msi.ps1 -Version "1.0.0"
-```
+1. **Source Code**: C# source files in `src/` (agent), `src/App/` (app) and `usagetracker/` (per-user companion)
+2. **Build**: Run `.\build.ps1` to publish the executables and assemble the package payloads
+3. **Package**: The same script produces the MSI and NUPKG via `cimipkg`, plus a ZIP archive
+4. **Deploy**: Install the MSI or the NUPKG
 
 ### Automated CI/CD
 
-The project includes GitHub Actions workflows that:
-- Build all package formats on every tag push
-- Run automated tests and validation
-- Create GitHub releases with downloadable artifacts
-- Support semantic versioning (e.g., `v1.0.0`)
+The project includes two GitHub Actions workflows:
+
+- `ci.yml` — runs on pull requests to `main` and on pushes to `main`. Checks that the ADMX files parse as XML, builds with `.\build.ps1 -NoSign -SkipMSI -SkipNUPKG -SkipZIP -Configuration Release`, then runs the xUnit test project. There is no scheduled build.
+- `release.yml` — runs on pushed tags matching `v*` or a bare `YYYY.MM.DD.HHMM` date stamp. Builds with `.\build.ps1 -NoSign -Version <tag>`, checks that the binaries and MSI carry that version and that the app is in every package, then creates a GitHub release and uploads every `.msi`, `.nupkg` and `.zip` under `release/`.
+
+**Release artifacts are unsigned.** Sign the binaries and the installer with your own code signing certificate before fleet distribution; the generated release notes include the `signtool` commands.
 
 ### Manual Deployment Options
 
 #### MSI Installation (Recommended)
-```powershell
-# Silent installation for enterprise deployment
-msiexec /i ReportMateClient.msi /quiet API_URL="https://api.reportmate.com"
-```
 
-#### Cimian/Chocolatey Package
+The MSI can carry an API URL and passphrase from a `.env` file in the repo root at build time (`PROD_API_URL` or `REPORTMATE_API_URL`, `PROD_PASSPHRASE` or `REPORTMATE_PASSPHRASE`); it does not accept an `API_URL` msiexec property. Without them, configure the device by policy, the app or the registry.
 
 ```powershell
-choco install reportmate-windows-client.nupkg
+msiexec /i ReportMate-{version}.msi /quiet /l*v "%TEMP%\reportmate-install.log"
 ```
 
 #### Direct Executable
 
 ```powershell
-# Manual installation and setup
-.\managedreportsrunner.exe install --api-url "https://api.reportmate.com"
+.\managedreportsrunner.exe install --api-url "https://api.example.com"
 .\managedreportsrunner.exe run
 ```
 
@@ -304,714 +264,191 @@ choco install reportmate-windows-client.nupkg
 ### Core Functionality
 
 - **osquery Integration**: Leverages osquery for comprehensive system data collection
-- **Cimian Integration**: Simple postflight script execution (no GUI integration) 
-- **Secure Communication**: HTTPS with proper certificate validation
-- **Configuration Management**: Multi-source configuration with Windows Registry support
+- **Cimian Integration**: Simple postflight script execution (no GUI integration)
+- **Secure Communication**: HTTPS with certificate validation, unless `SkipCertificateValidation` is set
+- **Configuration Management**: Multi-source configuration with Windows Registry and ADMX policy support
 - **Error Handling**: Robust retry logic and comprehensive logging
 - **Performance Optimization**: Efficient data collection with caching
-- **Application Usage Analytics**: Tracks launch counts and session durations using Windows kernel process telemetry
+- **Application Usage Analytics**: Tracks launch counts and session durations from an in-session companion process
 
 ### Security Features
 
-- **Privilege Management**: Runs with appropriate administrator privileges
-- **Secure Storage**: No hardcoded credentials, uses Windows registry securely
-- **Data Encryption**: All API communications encrypted in transit
-- **Certificate Validation**: Proper SSL/TLS certificate verification
-- **Access Control**: Managed identity integration ready
+- **Privilege Management**: The runner requires administrator privileges (`requireAdministrator`); the app runs as the signed-in user and asks for elevation to save
+- **Credential Storage**: `Passphrase` and `ApiKey` are kept in a registry key only SYSTEM and Administrators can read
 
 ### Enterprise Ready
 
-- **MSI Installer**: Professional Windows Installer package
-- **MDM configuration Support**: Silent installation and configuration
-- **Logging & Monitoring**: Comprehensive Windows Event Log integration
-- **Configuration Management**: Multiple configuration sources (Registry, JSON, Environment)
-- **Deployment Scripts**: Batch, PowerShell, and silent installation options
+- **MSI Installer**: Windows Installer package built by `cimipkg`
+- **MDM Support**: Silent installation, and configuration by policy
+- **Logging & Monitoring**: Windows Event Log integration under the `ReportMate` source
 
 ## Command Line Interface
 
+Run data collection (the default action when no command is given):
+
 ```powershell
-# Run data collection (default action)
-managedreportsrunner.exe run [--force] [--device-id ID] [--api-url URL]
-
-# Test configuration and connectivity  
-managedreportsrunner.exe test [--verbose]
-
-# Display system information
-managedreportsrunner.exe info
-
-# Install and configure
-managedreportsrunner.exe install --api-url URL [--device-id ID] [--api-key KEY]
+managedreportsrunner.exe run [--force] [--collect-only] [--transmit-only] [--run-module ID] [--run-modules A,B] [--hello] [--device-id ID] [--api-url URL] [--storage-mode quick|deep|auto]
 ```
+
+Transmit the most recent cached payload without collecting:
+
+```powershell
+managedreportsrunner.exe transmit
+```
+
+Display device identity and current configuration:
+
+```powershell
+managedreportsrunner.exe info
+```
+
+Write the machine settings to `HKLM\SOFTWARE\ReportMate\Settings`:
+
+```powershell
+managedreportsrunner.exe install --api-url URL [--device-id ID]
+```
+
+`install` also accepts `--api-key` but does not read it; set `ApiKey` by policy, in the app or in the registry.
+
+Print the client version:
+
+```powershell
+managedreportsrunner.exe version
+```
+
+Verbosity is controlled by `--verbose[=N]` (0–3) or the `-v` / `-vv` / `-vvv` shorthands. The full option and exit-code table is in the [Command Line Reference](https://github.com/reportmate/reportmate-client-win/wiki/Command-Line-Reference) wiki page.
 
 ## Requirements
 
 ### Runtime Requirements
-- Windows 10/11 or Windows Server 2016+
-- .NET 8.0 Runtime (included in self-contained builds)
-- Administrator privileges (for full data collection)
-- Network connectivity to ReportMate API
+
+- Windows 10/11 or Windows Server; the app needs build 17763 (Windows 10 1809, Server 2019) or later
+- No .NET runtime on the endpoint — the agent, the app and the usage tracker are published self-contained for `win-x64`
+- Administrator privileges for the runner
+- Network connectivity to the ReportMate API
 
 ### Build Requirements
-- .NET 8.0 SDK
-- PowerShell 5.1+ (for Windows build scripts)
-- WiX Toolset 3.11+ (for MSI creation)
-- cimipkg (for NUPKG creation) - [Download here](https://github.com/windowsadmins/cimian-pkg/releases)
+
+- .NET 10 SDK
+- PowerShell 7+ (`build.ps1` enforces this)
+- `cimipkg` for MSI and NUPKG creation, auto-downloaded from the [cimian-pkg releases](https://github.com/windowsadmins/cimian-pkg/releases) when missing
+- `nuget` on `PATH` for the NUPKG step
+- Windows 10/11 SDK (`makepri.exe`) to build the app's resources
+- `gh` for `-CreateRelease`
 
 ### Optional Dependencies
-- osquery (for enhanced data collection) - Automatically detected at `C:\Program Files\osquery\`
+
+- osquery - Expected at `C:\Program Files\osquery\osqueryi.exe`; the MSI tries to install it with `winget` when it is missing
 
 ## Integration Examples
 
 ### Cimian Postflight Script
-The included `postflight.ps1` script automatically executes ReportMate after Cimian runs `managedsoftwareupdate.exe`:
 
-```powershell
-# Located at: C:\Program Files\Cimian\postflight.ps1
-& "C:\Program Files\ReportMate\managedreportsrunner.exe" run --force
-```
-
-### Deploy via startup script or scheduled task
-
-```powershell
-schtasks /create /tn "ReportMate Data Collection" /tr "C:\Program Files\ReportMate\managedreportsrunner.exe run" /sc daily /st 09:00
-```
+The included `postflight.ps1` script runs the `inventory` and `installs` modules after Cimian runs `managedsoftwareupdate.exe`. It is installed to `C:\Program Files\Cimian\postflight.ps1` from `build/resources/cimian-postflight.ps1`.
 
 ### Manual Integration
 
 ```powershell
-# Run from any automation system
-C:\Program Files\ReportMate\managedreportsrunner.exe run
+& "C:\Program Files\ReportMate\managedreportsrunner.exe" run
 ```
-
-The `nupkg/` directory serves as the canonical package structure that all build processes populate and reference.
-
-### Windows Structure
-
-#### Executables (Program Files)
-
-```pwsh
-C:\Program Files\ReportMate\
-├── managedreportsrunner.exe                    # Main ReportMate executable
-├── appsettings.yaml              # Default configuration template
-├── osquery-queries.json          # osquery query definitions
-└── version.txt                   # Version information
-```
-
-#### Data & Configuration (ProgramData)
-
-```pwsh
-C:\ProgramData\ManagedReports\
-├── config\                       # Configuration files
-│   ├── reportmate.yaml           # Main configuration
-│   └── registry.config           # Registry-based settings
-├── logs\                         # Log files
-│   ├── reportmate.log            # Main application log
-│   ├── postflight.log            # Postflight script log
-│   ├── error.log                 # Error log
-│   └── osquery.log               # osquery execution log
-├── cache\                        # Temporary cache files
-│   ├── device-info.json         # Cached device information
-│   └── last-run.timestamp        # Last execution timestamp
-└── data\                         # Persistent data storage
-    ├── device-id.txt             # Device identifier
-    └── api-keys.encrypted        # Encrypted API credentials
-```
-
-### Configuration Priority
-
-See [Configuration Management](#configuration-management) for the full order. In short: command-line flags, then policy, then machine settings, then legacy registry values, then environment variables, then the legacy YAML file, then defaults.
 
 ## Package Formats
 
-ReportMate supports three deployment formats, all built from the same unified source structure:
+The build produces three formats from the same sources:
 
-### 1. NUPKG Package (Recommended)
-
-- **Use Case**: Chocolatey and Cimian deployment
-- **Benefits**: Automatic dependency management, uninstall support, integration with existing package managers
-- **Installation**: `choco install ReportMate` or `cimipkg install`
-
-### 2. MSI Installer  
+### 1. MSI Installer (Primary)
 
 - **Use Case**: Traditional Windows enterprise deployment (MDM configuration, SCCM, Intune)
-- **Benefits**: Windows Installer features, proper Add/Remove Programs integration, silent installation
-- **Installation**: `msiexec /i ReportMate-1.0.0.msi /quiet`
+- **Built by**: `cimipkg` from `build/pkg/`; there is no WiX authoring in this repository
+- **Benefits**: Windows Installer features, Add/Remove Programs integration, silent installation
+
+### 2. NUPKG Package
+
+- **Use Case**: Chocolatey and Cimian package management
+- **Built by**: `cimipkg --nupkg` from `build/nupkg/`
 
 ### 3. ZIP Archive
 
-- **Use Case**: Manual deployment, custom automation scripts
-- **Benefits**: Simple extraction, complete control over installation process
-- **Installation**: Manual extraction and configuration
+- **Use Case**: Manual deployment and testing
+- **Contents**: The NUPKG payload plus a generated `install.bat`
+- **Known issue**: `install.bat` copies from `Program Files\` and `ProgramData\` folders that the archive does not contain, and runs `install` without the required `--api-url`, so it does not install on a clean machine. Use the MSI
 
-### Package Structure
+## Registry Value Names
 
-All packages deploy to the same standardized locations:
-
-```
-C:\Program Files\ReportMate\          # Binaries and executable files
-├── managedreportsrunner.exe                       # Main ReportMate executable
-├── appsettings.yaml                  # Template configuration
-└── version.txt                      # Build version information
-
-C:\ProgramData\ManagedReports\        # Working data and configuration
-├── appsettings.yaml                  # Active configuration file
-└── queries.json                     # OSQuery definitions
-
-C:\Program Files\Cimian\              # Cimian integration
-└── postflight.ps1                   # Postflight execution script
-```
-
-### Build Requirements
-
-- **.NET 8.0 SDK** - For building the executable
-- **PowerShell 7+** - For cross-platform build scripts (recommended)
-- **WiX Toolset 3.11+** - For MSI creation (Windows only)
-- **cimipkg** - For NUPKG creation ([Download here](https://github.com/windowsadmins/cimian-pkg/releases))
-
-### Environment Variables for Build
-
-The build and installation scripts recognize these environment variables:
-
-- `REPORTMATE_API_URL` - Sets the default API endpoint
-- `REPORTMATE_DEVICE_ID` - Sets custom device identifier
-
-The client never reads the passphrase or API key from environment variables; set them through policy or the Settings registry key.
-
-Example:
-```bash
-export REPORTMATE_API_URL="https://your-reportmate-api.azurewebsites.net"
-./build/build_exe.sh
-```
-
-## Installation & Deployment
-
-### Prerequisites
-
-- Windows 7 or later (Windows 10+ recommended)
-- .NET 8.0 Runtime (included in self-contained build)
-- Administrator privileges for installation
-- osquery (optional but recommended for full functionality)
-
-### Quick Deployment Steps
-
-#### Step 1: Build the Application
-
-```bash
-# Navigate to the Windows client directory
-cd reportmate-client-win
-
-# Build the executable using the unified build script
-./build/build_exe.sh
-```
-
-This creates:
-- Self-contained executable at `build/publish/managedreportsrunner.exe`
-- Properly structured nupkg payload at `nupkg/payload/`
-- ZIP deployment package at `build/output/`
-
-#### Step 2: Create Installers
-
-**Automated Build with GitHub Actions**
-
-Push a version tag to automatically build MSI, NUPKG, and ZIP packages:
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-**Local Build (All Formats)**
-
-```bash
-# Build executable and prepare nupkg structure
-./build/build_exe.sh
-
-# Create MSI and NUPKG packages (Windows with PowerShell)
-pwsh ./build/build_nupkg.ps1 -Version "1.0.0"
-```
-
-**MSI Only (Legacy)**
-
-```powershell
-# Run on Windows machine with WiX Toolset installed
-.\build\build_msi.ps1 -Version "1.0.0" -SourcePath "nupkg/payload" -OutputPath "build/output"
-```
-
-This creates:
-- `ReportMate-1.0.0.msi` - Traditional Windows installer
-- `ReportMate-1.0.0.nupkg` - Chocolatey/Cimian compatible package  
-- `ReportMate-1.0.0.zip` - Manual installation archive
-
-#### Step 3: Deploy to Target Machines
-
-**Option A: MDM configuration Deployment**
-
-1. Copy MSI to network share
-2. Create MDM configuration Object
-3. Assign software installation to computer objects
-4. Configure registry settings via GPO
-
-**Option B: SCCM/Intune Deployment**
-
-1. Import MSI into SCCM/Intune
-
-2. Create application with silent install command:
-
-`msiexec /i "ReportMate-1.0.0.msi" /quiet /l*v "%TEMP%\reportmate-install.log"`
-
-3. Deploy to device collections
-
-**Option C: Manual/Script Deployment**
-
-```pwsh
-# Copy and run deployment script
-.\Deploy-ReportMate.ps1 -ApiUrl "https://your-reportmate-api.azurewebsites.net"
-```
-
-### Installation Methods
-
-#### 1. NUPKG Package (Recommended for Cimian)
-
-```powershell
-# Install via Chocolatey/Cimian
-choco install ReportMate --source="path\to\package"
-
-# Or install with cimipkg directly
-cimipkg install ReportMate-1.0.0.nupkg
-```
-
-#### 2. MSI Installer
-
-```powershell
-# Download and install
-Invoke-WebRequest -Uri "https://releases.reportmate.io/ReportMate-1.0.0.msi" -OutFile "reportmate.msi"
-msiexec /i reportmate.msi /quiet /l*v install.log
-
-# Configure
-Set-ItemProperty -Path "HKLM:\SOFTWARE\ReportMate\Settings" -Name "ApiUrl" -Value "https://your-api.azurewebsites.net"
-```
-
-#### 3. Manual Installation
-
-```powershell
-# Extract ZIP to correct locations
-Expand-Archive "ReportMate-1.0.0.zip" -DestinationPath "C:\Temp\ReportMate"
-
-# Copy binaries to Program Files
-Copy-Item "C:\Temp\ReportMate\Program Files\ReportMate\*" "C:\Program Files\ReportMate\" -Recurse -Force
-
-# Copy working files to ProgramData  
-Copy-Item "C:\Temp\ReportMate\ProgramData\ManagedReports\*" "C:\ProgramData\ManagedReports\" -Recurse -Force
-
-# Copy Cimian integration
-Copy-Item "C:\Temp\ReportMate\Program Files\Cimian\*" "C:\Program Files\Cimian\" -Recurse -Force
-
-# Run post-installation configuration
-Set-ItemProperty -Path "HKLM:\SOFTWARE\ReportMate\Settings" -Name "ApiUrl" -Value "https://your-api.azurewebsites.net"
-```
-
-#### 2. Silent Deployment
-
-```batch
-@echo off
-REM MDM configuration or SCCM deployment
-msiexec /i "ReportMate-1.0.0.msi" /quiet /l*v "%TEMP%\reportmate-install.log"
-"C:\Program Files\ReportMate\managedreportsrunner.exe" install --api-url "https://your-api.azurewebsites.net"
-```
-
-#### 3. PowerShell DSC
-
-```pwsh
-Configuration ReportMateClient {
-    Node "localhost" {
-        Package ReportMate {
-            Name = "ReportMate"
-            Path = "\\server\share\ReportMate-1.0.0.msi"
-            ProductId = "{12345678-1234-1234-1234-123456789012}"
-            Ensure = "Present"
-        }
-        
-        Registry ReportMateApiUrl {
-            Key = "HKLM:\SOFTWARE\Policies\ReportMate"
-            ValueName = "ApiUrl"
-            ValueData = "https://your-api.azurewebsites.net"
-            ValueType = "String"
-            Ensure = "Present"
-            DependsOn = "[Package]ReportMate"
-        }
-    }
-}
-```
-
-## Configuration
-
-### Registry Settings
-
-Set these under `HKLM\SOFTWARE\Policies\ReportMate` (MDM) or `HKLM\SOFTWARE\ReportMate\Settings` (local). `Passphrase` and `ApiKey` are moved to the protected `HKLM\SOFTWARE\ReportMate\Secrets` key.
-
-| Setting | Description | Default |
-|---------|-------------|---------|
-| `ApiUrl` | ReportMate API endpoint | *Required* |
-| `DeviceId` | Custom device identifier | Auto-generated |
-| `ApiKey` | API authentication key | None |
-| `Passphrase` | Client passphrase for restricted access/reporting | None |
-| `CollectionIntervalSeconds` | Data collection interval (seconds) | 3600 |
-| `LogLevel` | Logging level | Information |
-| `OsQueryPath` | Path to osquery executable | `C:\Program Files\osquery\osqueryi.exe` |
-
-### Enterprise Configuration via CSP/OMA-URI
-
-ReportMate supports enterprise configuration management through Configuration Service Provider (CSP) and OMA-URI profiles, enabling centralized management via Microsoft Intune, System Center Configuration Manager (SCCM), or MDM configuration.
-
-#### Registry Configuration Paths
-
-The application reads configuration from the following Windows Registry locations:
-
-1. **Policy**: `HKLM\SOFTWARE\Policies\ReportMate` (highest; locks the field in the app)
-2. **Machine settings**: `HKLM\SOFTWARE\ReportMate\Settings`
-3. **Legacy (deprecated)**: `HKLM\SOFTWARE\Config\ReportMate`, then values directly under `HKLM\SOFTWARE\ReportMate`
-
-Use only the policy key for MDM, as below.
-
-#### OMA-URI Configuration for Microsoft Intune
-
-**Create Custom Configuration Profile:**
-
-1. In Microsoft Intune, navigate to **Devices** > **Configuration profiles**
-2. Create a new profile:
-   - Platform: **Windows 10 and later**
-   - Profile type: **Custom**
-   - Name: **ReportMate Client Configuration**
-
-**OMA-URI Settings:**
-
-**API Configuration:**
-```
-OMA-URI: ./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/ApiUrl
-Data type: String
-Value: https://api.reportmate.yourdomain.com
-```
-
-**Device ID (Optional - auto-generated if not specified):**
-```
-OMA-URI: ./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/DeviceId
-Data type: String
-Value: {custom-device-identifier}
-```
-
-**API Authentication Key (Optional):**
-```
-OMA-URI: ./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/ApiKey
-Data type: String
-Value: {your-api-key}
-```
-
-**Client Passphrase (Optional - for restricted access/reporting):**
-```
-OMA-URI: ./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/Passphrase
-Data type: String
-Value: {client-passphrase}
-```
-
-**Collection Interval (Optional - default: 3600 seconds):**
-```
-OMA-URI: ./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/CollectionInterval
-Data type: Integer
-Value: 7200
-```
-
-**Log Level (Optional - default: Information):**
-```
-OMA-URI: ./Device/Vendor/MSFT/Registry/HKLM/SOFTWARE/Policies/ReportMate/LogLevel
-Data type: String
-Value: Information
-```
-
-#### MDM configuration Configuration
-
-**Using MDM configuration Registry Editor:**
-
-1. Open **MDM configuration Management Console**
-2. Edit the desired GPO
-3. Navigate to **Computer Configuration** > **Preferences** > **Windows Settings** > **Registry**
-4. Create new registry items with the following details:
-
-**Registry Key Configuration:**
-- **Hive**: HKEY_LOCAL_MACHINE
-- **Key Path**: SOFTWARE\Policies\ReportMate
-- **Action**: Update
-
-**Registry Values:**
-| Value Name | Type | Data |
-|------------|------|------|
-| ApiUrl | REG_SZ | https://api.reportmate.yourdomain.com |
-| DeviceId | REG_SZ | {custom-device-identifier} |
-| ApiKey | REG_SZ | {your-api-key} |
-| Passphrase | REG_SZ | {client-passphrase} |
-| CollectionIntervalSeconds | REG_DWORD | 7200 |
-| LogLevel | REG_SZ | Information |
-| OsQueryPath | REG_SZ | C:\Program Files\osquery\osqueryi.exe |
-| ForceCollection | REG_DWORD | 0 |
-| ValidateSslCert | REG_DWORD | 1 |
-
-#### PowerShell Script for Mass Deployment
-
-```powershell
-# ReportMate Enterprise Configuration Script
-# Run with administrative privileges
-
-param(
-    [Parameter(Mandatory=$true)]
-    [string]$ApiUrl,
-    
-    [string]$DeviceId = "",
-    [string]$ApiKey = "",
-    [string]$Passphrase = "",
-    [int]$CollectionInterval = 3600,
-    [string]$LogLevel = "Information"
-)
-
-$RegistryPath = "HKLM:\SOFTWARE\ReportMate\Settings"
-
-# Create registry key if it doesn't exist
-if (-not (Test-Path $RegistryPath)) {
-    New-Item -Path $RegistryPath -Force | Out-Null
-}
-
-# Set configuration values
-Set-ItemProperty -Path $RegistryPath -Name "ApiUrl" -Value $ApiUrl -Type String
-Write-Host "✅ Set API URL: $ApiUrl"
-
-if ($DeviceId) {
-    Set-ItemProperty -Path $RegistryPath -Name "DeviceId" -Value $DeviceId -Type String
-    Write-Host "✅ Set Device ID: $DeviceId"
-}
-
-if ($ApiKey) {
-    Set-ItemProperty -Path $RegistryPath -Name "ApiKey" -Value $ApiKey -Type String
-    Write-Host "✅ Set API Key: [REDACTED]"
-}
-
-if ($Passphrase) {
-    Set-ItemProperty -Path $RegistryPath -Name "Passphrase" -Value $Passphrase -Type String
-    Write-Host "✅ Set Client Passphrase: [REDACTED]"
-}
-
-Set-ItemProperty -Path $RegistryPath -Name "CollectionIntervalSeconds" -Value $CollectionInterval -Type DWord
-Write-Host "✅ Set Collection Interval: $CollectionInterval seconds"
-
-Set-ItemProperty -Path $RegistryPath -Name "LogLevel" -Value $LogLevel -Type String
-Write-Host "✅ Set Log Level: $LogLevel"
-
-Write-Host "`n🎉 ReportMate configuration completed successfully!"
-Write-Host "Configuration will take effect on the next ReportMate run."
-```
-
-#### Configuration Validation Commands
-
-**Test Configuration:**
-```powershell
-# Verify registry configuration
-Get-ItemProperty -Path "HKLM:\SOFTWARE\Policies\ReportMate", "HKLM:\SOFTWARE\ReportMate\Settings" -ErrorAction SilentlyContinue
-
-# Test ReportMate configuration
-& "C:\Program Files\ReportMate\managedreportsrunner.exe" test --verbose
-
-# View current configuration
-& "C:\Program Files\ReportMate\managedreportsrunner.exe" info
-```
-
-**Monitor Configuration Application:**
-```powershell
-# Check Windows Event Log for ReportMate events
-Get-WinEvent -LogName Application -Source "ReportMate" -MaxEvents 10
-```
-
-#### Troubleshooting Enterprise Configuration
-
-**Common Issues:**
-
-1. **Registry Access Denied**: Ensure the profile is applied to computer configuration, not user configuration
-2. **Configuration Not Applied**: Check that the device is receiving and processing the policy
-3. **Invalid API URL**: Ensure the URL includes the protocol (https://) and is accessible from the client
-
-**Validation Steps:**
-
-1. Verify registry values are created correctly
-2. Test API connectivity: `managedreportsrunner.exe test`
-3. Check Windows Event Log for ReportMate entries
-4. Review configuration hierarchy: `managedreportsrunner.exe info`
-
-#### Security Considerations
-
-- Store sensitive values (API keys, passphrases) securely using Intune's encrypted storage
-- Use HTTPS endpoints for all API communications
-- Implement certificate pinning in high-security environments
-- Regularly rotate API keys and passphrases, updating configurations accordingly
-- Monitor configuration compliance through Intune reporting
+A value in the policy or Settings key is read as `ReportMate:<ValueName>`, except `LogLevel`. `ServerUrl` is accepted for `ApiUrl` and `CollectionInterval` for `CollectionIntervalSeconds`. Every key the client reads is listed on the [Configuration](https://github.com/reportmate/reportmate-client-win/wiki/Configuration) wiki page.
 
 ## Troubleshooting
 
-### Common Issues
+The [Troubleshooting](https://github.com/reportmate/reportmate-client-win/wiki/Troubleshooting) wiki page covers the failure modes visible in the code. The most common starting points:
 
-1. **"API URL not configured"**
-   ```pwsh
-   # Set the API URL
-   & "C:\Program Files\ReportMate\managedreportsrunner.exe" install --api-url "https://your-api.azurewebsites.net"
-   ```
+**API URL not configured** — set it in the machine settings:
 
-2. **"osquery not found"**
-   ```pwsh
-   # Install osquery or set custom path
-   Set-ItemProperty -Path "HKLM:\SOFTWARE\ReportMate\Settings" -Name "OsQueryPath" -Value "C:\Tools\osquery\osqueryi.exe"
-   ```
-
-3. **"API connectivity failed"**
-   ```pwsh
-   # Test network connectivity
-   Test-NetConnection -ComputerName "your-reportmate-api.azurewebsites.net" -Port 443
-   
-   # Test with verbose logging
-   & "C:\Program Files\ReportMate\managedreportsrunner.exe" test --verbose
-   ```
-
-4. **"Access denied" errors**
-   ```pwsh
-   # Run as administrator
-   Start-Process -FilePath "C:\Program Files\ReportMate\managedreportsrunner.exe" -Verb RunAs -ArgumentList "run", "--force"
-   ```
-
-### Debug Mode
-
-Enable detailed logging:
-```pwsh
-Set-ItemProperty -Path "HKLM:\SOFTWARE\ReportMate\Settings" -Name "LogLevel" -Value "DEBUG"
-& "C:\Program Files\ReportMate\managedreportsrunner.exe" --debug
+```powershell
+& "C:\Program Files\ReportMate\managedreportsrunner.exe" install --api-url "https://api.example.com"
 ```
 
-## Building from Source
+**"osquery not found"** — install osquery, or point the client at a custom path:
 
-### Development Build
-
-```bash
-# Clone repository
-git clone <repository-url>
-cd reportmate-client-win
-
-# Build the executable
-chmod +x build/build.sh
-./build/build.sh
+```powershell
+Set-ItemProperty -Path "HKLM:\SOFTWARE\ReportMate\Settings" -Name "OsQueryPath" -Value "C:\Tools\osquery\osqueryi.exe"
 ```
 
-### Production Build
+**API connectivity** — collect without transmitting and inspect the payload:
 
-```pwsh
-# Create MSI installer
-cd build
-.\create-installer.ps1 -Version "1.0.0" -ApiUrl "https://your-api.azurewebsites.net"
-
-# Sign installer (production)
-signtool sign /f certificate.pfx /p password /t http://timestamp.digicert.com output/ReportMate-1.0.0.msi
+```powershell
+& "C:\Program Files\ReportMate\managedreportsrunner.exe" run --collect-only -vvv
 ```
 
-### Project Structure
+**"Access denied" errors** — the agent requires administrator rights:
+
+```powershell
+Start-Process -FilePath "C:\Program Files\ReportMate\managedreportsrunner.exe" -Verb RunAs -ArgumentList "run", "--force"
+```
+
+### Logs
+
+The rolling Serilog file is `C:\ProgramData\ManagedReports\logs\reportmate-<yyyyMMdd>.log`. Per-run module output and the merged payload are written under `C:\ProgramData\ManagedReports\cache\<timestamp>\`. Verbosity is raised with `-v`, `-vv` or `-vvv` on the run itself, or for every run with the `DebugLogging` setting; see the [Logging](https://github.com/reportmate/reportmate-client-win/wiki/Logging) wiki page.
+
+## Project Structure
 
 ```
 reportmate-client-win/
-├── src/                           # Source code
-│   ├── Program.cs                 # Main application entry point
-│   ├── ReportMate.WindowsClient.csproj  # Project file
-│   ├── appsettings.json          # Configuration settings
-│   ├── appsettings.yaml          # YAML configuration
-│   ├── osquery-queries.json      # osquery query definitions
-│   ├── app.manifest              # Windows application manifest
-│   ├── Configuration/            # Configuration management
-│   │   ├── ReportMateClientConfiguration.cs
-│   │   ├── SettingsLoader.cs
-│   │   └── TrustedSettingsFile.cs
-│   └── Services/                 # Core services
-│       ├── ApiService.cs         # API communication
-│       ├── ConfigurationService.cs  # Configuration management
-│       ├── DataCollectionService.cs # Main data collection orchestration
-│       ├── DeviceInfoService.cs  # Device information gathering
-│       └── OsQueryService.cs     # osquery execution and management
-├── build/                        # Build and packaging scripts
-│   ├── build_exe.sh              # Cross-platform executable build script
-│   ├── build_msi.ps1             # MSI installer creation
-│   └── build_nupkg.ps1           # NUPKG package creation
-├── nupkg/                        # Unified package structure (canonical)
-│   ├── build-info.yaml           # Package metadata and configuration
-│   ├── payload/                  # Files to be installed (populated during build)
-│   │   ├── Program Files/
-│   │   │   ├── Cimian/
-│   │   │   │   └── postflight.ps1    # Cimian postflight integration
-│   │   │   └── ReportMate/
-│   │   │       ├── managedreportsrunner.exe         # Main executable (populated by build)
-│   │   │       ├── appsettings.yaml   # Template configuration
-│   │   │       └── version.txt        # Version information
-│   │   └── ProgramData/
-│   │       └── ManagedReports/
-│   │           ├── appsettings.yaml   # Working configuration
-│   │           └── queries.json       # OSQuery definitions
-│   └── scripts/                  # Installation scripts
-│       ├── preinstall.ps1        # Pre-installation script
-│       └── postinstall.ps1       # Post-installation script
-├── .github/workflows/            # CI/CD automation
-│   └── build-and-release.yml     # Automated builds and releases
-└── README.md                     # This documentation
+├── src/                           # Agent source code
+│   ├── Program.cs                 # Entry point and command line
+│   ├── ReportMate.WindowsClient.csproj
+│   ├── appsettings.json           # Copied into the MSI; not read by the client
+│   ├── appsettings.yaml           # Seed for the legacy settings file
+│   ├── app.manifest               # Windows application manifest
+│   ├── App/                       # WinUI configuration app
+│   ├── Configuration/             # Configuration management
+│   ├── DataProcessing/            # Payload assembly
+│   ├── Models/                    # Payload models
+│   ├── Shared/                    # Code shared with the app
+│   └── Services/                  # Core services
+│       ├── ApiService.cs          # API communication
+│       ├── ConfigurationService.cs
+│       ├── DataCollectionService.cs
+│       ├── ModularDataCollectionService.cs
+│       ├── ModularOsQueryService.cs
+│       ├── DeviceInfoService.cs
+│       ├── Logger.cs
+│       └── Modules/               # Per-module processors
+├── usagetracker/                  # Per-user usage tracker
+├── tests/                         # xUnit test project
+├── build/                         # Packaging inputs (see Directory Structure)
+├── build.ps1                      # Unified build script
+├── resources/                     # ADMX policy template
+├── wiki/                          # Development guide
+├── .github/workflows/             # ci.yml and release.yml
+└── README.md                      # This documentation
 ```
-
-## Performance
-
-### Optimization Features
-- **Caching**: Avoids redundant data collection within configurable intervals
-- **Parallel Processing**: Concurrent osquery execution where safe
-- **Memory Management**: Efficient JSON serialization and streaming
-- **Network Optimization**: Connection pooling and compression support
-- **Resource Limits**: Configurable timeouts and retry policies
-
-### Resource Usage
-- **Memory**: ~50-100MB during execution, ~10MB at rest
-- **CPU**: Low impact, brief spikes during data collection
-- **Network**: Varies by data volume, typically <1MB per run
-- **Disk**: Minimal, logs with automatic rotation
-
-## Benefits of This Structure
-
-- **Clear separation** between binaries and data
-- **Easy updates** - replace executable without losing configuration
-- **Secure permissions** - data directory can have restricted access
-- **Consistent with platform conventions** (Cimian/Munki pattern)
-- **Enterprise-friendly** - supports MDM configuration and Configuration Profiles
-- **Clean uninstallation** - remove program files, preserve or clean data as needed
 
 ## Permissions
 
-### Windows
-- **Program Files**: Read-only for users, Write for administrators
-- **ProgramData**: Write access for SYSTEM and ReportMate service account
+- **Program Files**: Read-only for users, write for administrators
+- **ProgramData**: Full control for SYSTEM and Administrators, read for users; `usagetracker\` also accepts user writes
 
 This structure ensures ReportMate integrates cleanly with enterprise management tools while maintaining security and following platform best practices.
-
-## Next Steps
-
-### Immediate Actions
-1. **Test on a few pilot machines** before wide deployment
-2. **Verify data appears** in your ReportMate dashboard
-3. **Configure monitoring alerts** for failed data collection
-4. **Document your specific configuration** for your environment
-
-### Production Deployment
-1. **Sign the MSI installer** with your code signing certificate
-2. **Create deployment packages** for your distribution method
-3. **Schedule regular data collection** (default: every hour)
-4. **Set up centralized logging** and monitoring
-
-### Advanced Configuration
-1. **Customize osquery queries** in `osquery-queries.json`
-2. **Configure proxy settings** if needed
-3. **Set up certificate-based authentication** 
-4. **Integrate with your SIEM/monitoring tools**
 
 ## Support
 
@@ -1019,5 +456,5 @@ If you encounter issues:
 
 1. **Check logs** first - they contain detailed error information
 2. **Verify configuration** with `managedreportsrunner.exe info`
-3. **Test connectivity** with `managedreportsrunner.exe test --verbose`
-4. **Review the implementation documentation** for advanced scenarios
+3. **Reproduce with verbose output** using `managedreportsrunner.exe run --collect-only -vvv`
+4. **Review the [wiki](https://github.com/reportmate/reportmate-client-win/wiki)** for advanced scenarios
