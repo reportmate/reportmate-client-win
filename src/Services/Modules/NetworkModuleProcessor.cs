@@ -1114,6 +1114,13 @@ try {
                     }
                 }
 
+                // Windows brings up Teredo, 6to4 and ISATAP tunnels by itself. They have
+                // the same interface type as a VPN, so tell them apart by address.
+                var builtInTunnels = osqueryResults.TryGetValue("vpn_connections", out var tunnelRows)
+                    ? NetworkAddressSelection.BuiltInTunnelInterfaces(tunnelRows.Select(row =>
+                        (GetStringValue(row, "interface") ?? string.Empty, GetStringValue(row, "address") ?? string.Empty)))
+                    : new HashSet<string>();
+
                 // Process VPN interfaces - simplified
                 if (osqueryResults.TryGetValue("vpn_interfaces", out var vpnInterfaces))
                 {
@@ -1122,7 +1129,7 @@ try {
                         var interfaceName = GetStringValue(vpnInterface, "interface");
                         var enabled = GetStringValue(vpnInterface, "enabled");
                         
-                        if (!string.IsNullOrEmpty(interfaceName))
+                        if (!string.IsNullOrEmpty(interfaceName) && !builtInTunnels.Contains(interfaceName))
                         {
                             var existingVpn = data.VpnConnections.FirstOrDefault(v => 
                                 v.Name.Contains(interfaceName, StringComparison.OrdinalIgnoreCase));
@@ -1151,7 +1158,8 @@ try {
                         var interfaceName = GetStringValue(vpnConn, "interface");
                         var address = GetStringValue(vpnConn, "address");
                         
-                        if (!string.IsNullOrEmpty(interfaceName) && !string.IsNullOrEmpty(address))
+                        if (!string.IsNullOrEmpty(interfaceName) && !string.IsNullOrEmpty(address)
+                            && !builtInTunnels.Contains(interfaceName))
                         {
                             var existingVpn = data.VpnConnections.FirstOrDefault(v => 
                                 v.Name.Contains(interfaceName, StringComparison.OrdinalIgnoreCase));

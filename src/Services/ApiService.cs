@@ -562,15 +562,6 @@ public class ApiService : IApiService
                         _logger.LogInformation("API Response: {Response}", responseContent);
                         return true;
                     }
-                    else if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
-                    {
-                        _logger.LogWarning("API endpoint /api/v1/events not found (404). Endpoint may not be deployed yet.");
-                        _logger.LogInformation("DATA READY FOR TRANSMISSION - Unified payload would have been sent:");
-                        _logger.LogInformation("Payload size: {PayloadSize} bytes", jsonContent.Length);
-                        _logger.LogInformation("Device: {Device}", deviceSerial);
-                        _logger.LogInformation("Modules: [{Modules}]", string.Join(", ", payload.Metadata.EnabledModules));
-                        return true; // Consider this success for development
-                    }
                     else
                     {
                         var errorContent = await response.Content.ReadAsStringAsync();
