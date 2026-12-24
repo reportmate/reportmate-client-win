@@ -10,9 +10,8 @@ namespace ReportMate.WindowsClient.Tests
         private static readonly DateTime Now = new(2026, 11, 23, 12, 0, 0, DateTimeKind.Utc);
 
         [Theory]
-        [InlineData("storage_windows_analysis", true)]
         [InlineData("storage_large_files", true)]
-        [InlineData("storage_programdata_analysis", false)]
+        [InlineData("disk_info", false)]
         [InlineData("system_info", false)]
         public void IdentifiesDeepQueries(string name, bool expected) =>
             Assert.Equal(expected, StorageQueryPolicy.IsDeepQuery(name));

@@ -252,48 +252,6 @@ namespace ReportMate.WindowsClient.Services
             }
         }
 
-        public async Task<bool> UploadToSimplifiedBackendAsync(ProcessedDeviceData data)
-        {
-            try
-            {
-                var baseUrl = _configuration.GetValue<string>("ReportMate:ApiBaseUrl");
-                if (string.IsNullOrEmpty(baseUrl))
-                {
-                    _logger.LogError("ReportMate:ApiBaseUrl is not configured");
-                    return false;
-                }
-                
-                using var httpClient = new HttpClient();
-                var uploader = new DatabaseUploader(httpClient, _logger, baseUrl);
-
-                // Test connection first
-                var connectionOk = await uploader.TestConnectionAsync();
-                if (!connectionOk)
-                {
-                    _logger.LogWarning("Database connection test failed - continuing anyway");
-                }
-
-                // Upload processed data
-                var success = await uploader.UploadDeviceDataAsync(data);
-                
-                if (success)
-                {
-                    _logger.LogInformation(" Device data uploaded successfully to simplified backend");
-                }
-                else
-                {
-                    _logger.LogError("Failed to upload device data");
-                }
-
-                return success;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error uploading to simplified backend");
-                return false;
-            }
-        }
-
         // Implementation of IDeviceInfoService interface for compatibility
         public async Task<DeviceInfo> GetBasicDeviceInfoAsync()
         {

@@ -19,7 +19,6 @@ namespace ReportMate.WindowsClient.Services;
 public interface IDataCollectionService
 {
     Task<bool> CollectAndSendDataAsync(bool forceCollection = false, bool collectOnly = false);
-    Task<DeviceDataRequest> CollectDataAsync();
 }
 
 public class DataCollectionService : IDataCollectionService
@@ -99,7 +98,7 @@ public class DataCollectionService : IDataCollectionService
 
             _logger.LogInformation("Modular data collection completed successfully");
 
-            // Check if we should skip registration and transmission (stop here for --collect-only)
+            // Check if we should skip transmission (stop here for --collect-only)
             if (collectOnly)
             {
                 _logger.LogInformation("=== COLLECT-ONLY MODE ===");
@@ -110,15 +109,6 @@ public class DataCollectionService : IDataCollectionService
                 await _configurationService.UpdateLastRunTimeAsync();
                 return true;
             }
-
-            // No separate registration step. POST /api/v1/events creates the device
-            // row the first time a serial reports, so the submission below registers
-            // a new device on its own. The runner used to ask GET /api/v1/device/{id}
-            // first, but that is a fleet read route: an ingest-only API key is refused
-            // it (403), which logged an error on every run, and the follow-up
-            // POST /api/v1/device it fell back to does not exist on the API. A device
-            // credential is meant to send telemetry, not read the fleet, so the runner
-            // makes no read calls beyond the unauthenticated health check.
 
             // Data already collected during device identification - skip redundant collection
             _logger.LogInformation("=== STEP 4: MODULAR DATA COLLECTION ===");
@@ -173,7 +163,7 @@ public class DataCollectionService : IDataCollectionService
                 _logger.LogError("Data Size: {DataSize} bytes", System.Text.Json.JsonSerializer.Serialize(modularPayload, jsonOptions).Length);
                 _logger.LogError("NOTE: Will retry on next run");
                 _logger.LogError("Data collection or transmission failed");
-                _logger.LogError("IMPACT: Device may not be registered or API issues detected"); 
+                _logger.LogError("IMPACT: API issues detected"); 
                 _logger.LogError("ACTION REQUIRED: Check logs above for specific failure reasons");
                 return false;
             }
@@ -197,163 +187,6 @@ public class DataCollectionService : IDataCollectionService
             
             return false;
         }
-    }
-
-    public async Task<DeviceDataRequest> CollectDataAsync()
-    {
-        try
-        {
-            _logger.LogInformation("MODULAR: Collecting data via modular service...");
-            
-            // Use modular data collection service
-            var modularPayload = await _modularDataCollectionService.CollectAllModuleDataAsync();
-            
-            // Convert modular payload to request format
-            var deviceData = ConvertModularPayloadToRequest(modularPayload);
-
-            _logger.LogInformation("MODULAR: Data collection completed using modular service");
-            _logger.LogInformation("Device ID: {DeviceId}", modularPayload.Metadata.DeviceId);
-            _logger.LogInformation("Individual module cache files created");
-            
-            return deviceData;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error collecting modular device data");
-            throw;
-        }
-    }
-
-
-
-    /// <summary>
-    /// Converts UnifiedDevicePayload to API request format
-    /// </summary>
-    private DeviceDataRequest ConvertModularPayloadToRequest(UnifiedDevicePayload modularPayload)
-    {
-        // Extract network information - look for primary interface or first available
-        string ipAddressV4 = "";
-        string macAddress = "";
-        if (modularPayload.Network?.Interfaces?.Count > 0)
-        {
-            var primaryInterface = modularPayload.Network.Interfaces.FirstOrDefault();
-            if (primaryInterface != null)
-            {
-                macAddress = primaryInterface.MacAddress;
-                ipAddressV4 = primaryInterface.IpAddresses?.FirstOrDefault() ?? "";
-            }
-        }
-
-        // Extract basic device information from the modular payload
-        var deviceDict = new Dictionary<string, object>
-        {
-            ["DeviceId"] = modularPayload.Metadata.DeviceId,
-            ["SerialNumber"] = modularPayload.Inventory?.SerialNumber ?? "",
-            ["ComputerName"] = modularPayload.Inventory?.DeviceName ?? Environment.MachineName,
-            ["Domain"] = "",
-            ["Manufacturer"] = modularPayload.Hardware?.Manufacturer ?? "",
-            ["Model"] = modularPayload.Hardware?.Model ?? "",
-            ["TotalMemoryGB"] = modularPayload.Hardware?.Memory?.TotalPhysical / (1024 * 1024 * 1024) ?? 0,
-            ["LastSeen"] = DateTime.UtcNow,
-            ["ClientVersion"] = modularPayload.Metadata.ClientVersion,
-            ["AssetTag"] = modularPayload.Inventory?.AssetTag ?? "",
-            ["OsName"] = modularPayload.System?.OperatingSystem?.Name ?? "",
-            ["OsVersion"] = modularPayload.System?.OperatingSystem?.Version ?? "",
-            ["OsBuild"] = modularPayload.System?.OperatingSystem?.Build ?? "",
-            ["OsArchitecture"] = modularPayload.System?.OperatingSystem?.Architecture ?? "",
-            ["IpAddressV4"] = ipAddressV4,
-            ["IpAddressV6"] = "",
-            ["MacAddress"] = macAddress,
-            ["MdmEnrollmentId"] = modularPayload.Management?.MdmEnrollment?.EnrollmentId ?? "",
-            ["MdmEnrollmentState"] = modularPayload.Management?.MdmEnrollment?.IsEnrolled.ToString() ?? "",
-            ["MdmManagementUrl"] = modularPayload.Management?.MdmEnrollment?.ManagementUrl ?? "",
-            ["Status"] = "online"
-        };
-
-        var payload = new DeviceDataPayload
-        {
-            Device = deviceDict,
-            CollectionTimestamp = modularPayload.Metadata.CollectedAt.ToString("O"),
-            ClientVersion = modularPayload.Metadata.ClientVersion,
-            CollectionType = "modular",
-            ManagedInstallsSystem = "Cimian",
-            Source = "managedreportsrunner.exe"
-        };
-
-        // Add modular data to OsQuery section
-        var osQueryDict = new Dictionary<string, object>();
-        if (modularPayload.System != null) osQueryDict["system"] = modularPayload.System;
-        if (modularPayload.Hardware != null) osQueryDict["hardware"] = modularPayload.Hardware;
-        if (modularPayload.Network != null) osQueryDict["network"] = modularPayload.Network;
-        if (modularPayload.Applications != null) osQueryDict["applications"] = modularPayload.Applications;
-        if (modularPayload.Security != null) osQueryDict["security"] = modularPayload.Security;
-        if (modularPayload.Management != null) osQueryDict["management"] = modularPayload.Management;
-        if (modularPayload.Inventory != null) osQueryDict["inventory"] = modularPayload.Inventory;
-        if (modularPayload.Installs != null) osQueryDict["installs"] = modularPayload.Installs;
-        if (modularPayload.Peripherals != null) osQueryDict["peripherals"] = modularPayload.Peripherals;
-        
-        payload.OsQuery = osQueryDict;
-
-        // Convert Events to metadata array format for API compatibility
-        if (modularPayload.Events != null && modularPayload.Events.Count > 0)
-        {
-            var metadataArray = new List<Dictionary<string, object>>();
-            foreach (var evt in modularPayload.Events)
-            {
-                var eventDict = new Dictionary<string, object>
-                {
-                    ["eventType"] = evt.EventType,
-                    ["message"] = evt.Message,
-                    ["timestamp"] = evt.Timestamp.ToString("O")
-                };
-
-                // The module an event belongs to is what lets the API supersede a
-                // run's events with the next run's. Dropping it here is why a
-                // Cimian error stayed on the dashboard after the run that cleared it.
-                if (!string.IsNullOrWhiteSpace(evt.ModuleId))
-                {
-                    eventDict["moduleId"] = evt.ModuleId;
-                }
-
-                if (evt.Details != null && evt.Details.Count > 0)
-                {
-                    eventDict["details"] = evt.Details;
-                }
-
-                metadataArray.Add(eventDict);
-            }
-            
-            // Add metadata array to payload - this is what the API expects
-            payload.Metadata = metadataArray.ToArray();
-        }
-
-        // Determine the highest priority event type for the main Kind field
-        string primaryKind = "Info"; // Default to Info
-        if (modularPayload.Events != null && modularPayload.Events.Count > 0)
-        {
-            // Priority order: Error > Warning > Success > Info
-            if (modularPayload.Events.Any(e => e.EventType.Equals("error", StringComparison.OrdinalIgnoreCase)))
-            {
-                primaryKind = "Error";
-            }
-            else if (modularPayload.Events.Any(e => e.EventType.Equals("warning", StringComparison.OrdinalIgnoreCase)))
-            {
-                primaryKind = "Warning";
-            }
-            else if (modularPayload.Events.Any(e => e.EventType.Equals("success", StringComparison.OrdinalIgnoreCase)))
-            {
-                primaryKind = "Success";
-            }
-        }
-
-        return new DeviceDataRequest
-        {
-            Device = modularPayload.Metadata.SerialNumber ?? modularPayload.Inventory?.SerialNumber ?? "",
-            SerialNumber = modularPayload.Metadata.SerialNumber ?? modularPayload.Inventory?.SerialNumber ?? "",
-            Kind = primaryKind,
-            Ts = DateTime.UtcNow.ToString("O"),
-            Payload = payload
-        };
     }
 
     /// <summary>
