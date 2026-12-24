@@ -102,7 +102,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                 var installDateStr = GetStringValue(os, "install_date");
                 if (!string.IsNullOrEmpty(installDateStr) && long.TryParse(installDateStr, out var installDateUnix))
                 {
-                    data.OperatingSystem.InstallDate = DateTimeOffset.FromUnixTimeSeconds(installDateUnix).DateTime;
+                    data.OperatingSystem.InstallDate = InstallDateFromUnix(installDateUnix);
                 }
             }
 
@@ -496,14 +496,28 @@ namespace ReportMate.WindowsClient.Services.Modules
             }
 
             // Collect pending Windows Updates via Windows Update Agent API
+            var searchStarted = DateTime.UtcNow;
             try
             {
-                await CollectPendingWindowsUpdatesAsync(data);
+                await CollectPendingWindowsUpdatesAsync(data, searchStarted);
                 _logger.LogDebug("Pending Windows Updates: {Count}", data.PendingWindowsUpdatesCount);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to collect pending Windows Updates");
+                data.PendingWindowsUpdates.Clear();
+                data.PendingWindowsUpdatesCount = 0;
+                data.UpdateSearch = new UpdateSearchInfo { Status = "failed", Error = ex.Message, CheckedAt = searchStarted };
+            }
+
+            try
+            {
+                data.Binaries = SystemBinaryInventory.Collect(data.Services, _logger);
+                _logger.LogDebug("System binaries: {Count}", data.Binaries.Count);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to collect system binaries");
             }
 
             _logger.LogInformation("System module processed - OS: {OS} {Version}, Edition: {Edition}, DisplayVersion: {DisplayVersion}, Locale: {Locale}, TimeZone: {TimeZone}, Uptime: {Uptime}, Activation: {Activation}, Services: {ServiceCount}, ScheduledTasks: {TaskCount}, PendingUpdates: {PendingCount}", 
@@ -568,7 +582,7 @@ namespace ReportMate.WindowsClient.Services.Modules
         /// Collects pending (not yet installed) Windows Updates using the Windows Update Agent COM API.
         /// This queries ALL pending updates, not just security updates.
         /// </summary>
-        private async Task CollectPendingWindowsUpdatesAsync(SystemData data)
+        private async Task CollectPendingWindowsUpdatesAsync(SystemData data, DateTime searchStarted)
         {
             var script = @"
                 try {
@@ -631,20 +645,32 @@ namespace ReportMate.WindowsClient.Services.Modules
                     @{
                         PendingCount = $SearchResult.Updates.Count
                         Updates = @($updates)
+                        ResultCode = [int]$SearchResult.ResultCode
                     } | ConvertTo-Json -Depth 4
                 } catch {
-                    @{ PendingCount = 0; Updates = @(); Error = $_.Exception.Message } | ConvertTo-Json
+                    $hr = ''
+                    if ($_.Exception.HResult) { $hr = ' (0x{0:X8})' -f $_.Exception.HResult }
+                    @{ PendingCount = 0; Updates = @(); Error = ($_.Exception.Message + $hr) } | ConvertTo-Json
                 }
             ";
 
             var result = await PowerShellRunner.ExecuteAsync(script, _logger);
+            var failed = new UpdateSearchInfo { Status = "failed", CheckedAt = searchStarted };
             if (string.IsNullOrEmpty(result))
+            {
+                failed.Error = "The update search returned no output or did not finish";
+                data.UpdateSearch = failed;
                 return;
+            }
 
             var trimmed = result.Trim();
             var jsonStart = trimmed.IndexOf('{');
             if (jsonStart < 0)
+            {
+                failed.Error = "The update search returned unreadable output";
+                data.UpdateSearch = failed;
                 return;
+            }
 
             var jsonContent = trimmed.Substring(jsonStart);
             using var doc = JsonDocument.Parse(jsonContent);
@@ -692,10 +718,43 @@ namespace ReportMate.WindowsClient.Services.Modules
                 }
             }
 
+            data.UpdateSearch = UpdateSearchOutcome(root, searchStarted);
+            if (data.UpdateSearch.Status != "succeeded")
+            {
+                _logger.LogWarning("Windows Update search failed: {Error}", data.UpdateSearch.Error);
+            }
+        }
+
+        /// <summary>
+        /// Whether the Windows Update search behind the pending list succeeded. The search
+        /// result codes are 2 (succeeded) and 3 (succeeded with errors); anything else, or an
+        /// exception from the agent, is a failed search whose empty list proves nothing.
+        /// </summary>
+        internal static UpdateSearchInfo UpdateSearchOutcome(JsonElement root, DateTime checkedAt)
+        {
+            var outcome = new UpdateSearchInfo { Status = "failed", CheckedAt = checkedAt };
             if (root.TryGetProperty("Error", out var errProp) && errProp.ValueKind == JsonValueKind.String)
             {
-                _logger.LogWarning("Windows Update search returned error: {Error}", errProp.GetString());
+                outcome.Error = errProp.GetString();
+                return outcome;
             }
+            if (!root.TryGetProperty("ResultCode", out var codeProp) || !codeProp.TryGetInt32(out var code))
+            {
+                outcome.Error = "The update search reported no result code";
+                return outcome;
+            }
+            if (code is 2 or 3)
+            {
+                outcome.Status = "succeeded";
+                return outcome;
+            }
+            outcome.Error = code switch
+            {
+                4 => "The update search failed (result code 4)",
+                5 => "The update search was aborted (result code 5)",
+                _ => $"The update search did not complete (result code {code})",
+            };
+            return outcome;
         }
 
         /// <summary>
@@ -800,11 +859,11 @@ if ($licStatus -eq -1 -and $slmgrOutput -match '0xC004F075|service is stopping')
 Write-Output ""$licStatus|$licName|$partialKey|$hasFirmware|$licSource|$firmwareEdition""
 ";
                 tempScript = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"rm_activation_{Guid.NewGuid():N}.ps1");
-                System.IO.File.WriteAllText(tempScript, scriptContent);
+                System.IO.File.WriteAllText(tempScript, BoundedProcess.WithSilentProgress(scriptContent));
 
                 // 30 second timeout (some devices have slow CIM queries)
                 var run = BoundedProcess.Run(
-                    new System.Diagnostics.ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -File \"{tempScript}\""),
+                    new System.Diagnostics.ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{tempScript}\""),
                     TimeSpan.FromSeconds(30));
                 if (run.TimedOut)
                 {
@@ -1076,6 +1135,13 @@ Write-Output ""$licStatus|$licName|$partialKey|$hasFirmware|$licSource|$firmware
         }
 
         /// <summary>
+        /// The OS install time in this computer's own time zone. The local kind makes the JSON
+        /// carry the UTC offset, so a reader can show the local time or convert it exactly.
+        /// </summary>
+        internal static DateTime InstallDateFromUnix(long unixSeconds) =>
+            DateTimeOffset.FromUnixTimeSeconds(unixSeconds).LocalDateTime;
+
+        /// <summary>
         /// Record whether this OS has been upgraded over, and when it last was.
         /// Parsing lives in SourceOsMarkers so it can be tested against the key names
         /// real machines carry.
@@ -1119,7 +1185,7 @@ Write-Output ""$licStatus|$licName|$partialKey|$hasFirmware|$licSource|$firmware
                 if (File.Exists(PreviousOSVersionPath))
                 {
                     var json = File.ReadAllText(PreviousOSVersionPath);
-                    var stored = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+                    var stored = JsonSerializer.Deserialize(json, ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.DictionaryStringString);
                     if (stored != null)
                     {
                         stored.TryGetValue("display_version", out previousDisplay);
@@ -1148,7 +1214,7 @@ Write-Output ""$licStatus|$licName|$partialKey|$hasFirmware|$licSource|$firmware
                     ["platform"] = "Windows",
                     ["recorded_at"] = DateTime.UtcNow.ToString("o")
                 };
-                var stateJson = JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true });
+                var stateJson = JsonSerializer.Serialize(state, new JsonSerializerOptions(ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.Options) { WriteIndented = true });
                 File.WriteAllText(PreviousOSVersionPath, stateJson);
             }
             catch (Exception ex)
@@ -1207,7 +1273,7 @@ Write-Output ""$licStatus|$licName|$partialKey|$hasFirmware|$licSource|$firmware
                 if (File.Exists(PreviousBootTimePath))
                 {
                     var json = File.ReadAllText(PreviousBootTimePath);
-                    var stored = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+                    var stored = JsonSerializer.Deserialize(json, ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.DictionaryStringString);
                     if (stored != null && stored.TryGetValue("boot_time", out var storedBootTime))
                     {
                         if (DateTime.TryParse(storedBootTime, null, System.Globalization.DateTimeStyles.RoundtripKind, out var parsed))
@@ -1234,7 +1300,7 @@ Write-Output ""$licStatus|$licName|$partialKey|$hasFirmware|$licSource|$firmware
                     ["platform"] = "Windows",
                     ["recorded_at"] = DateTime.UtcNow.ToString("o")
                 };
-                var stateJson = JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true });
+                var stateJson = JsonSerializer.Serialize(state, new JsonSerializerOptions(ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.Options) { WriteIndented = true });
                 File.WriteAllText(PreviousBootTimePath, stateJson);
             }
             catch (Exception ex)

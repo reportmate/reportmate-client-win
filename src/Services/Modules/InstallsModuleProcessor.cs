@@ -130,8 +130,7 @@ namespace ReportMate.WindowsClient.Services.Modules
             if (!BypassRunningCheck && IsManagedSoftwareUpdateRunning())
             {
                 var msg = "Cimian managedsoftwareupdate is currently running. Skipping Installs module collection to avoid race conditions.";
-                _logger.LogWarning(msg);
-                throw new InvalidOperationException(msg);
+                throw new ModuleSkippedException(msg);
             }
 
             _logger.LogDebug("Processing Installs module for device {DeviceId}", deviceId);
@@ -893,13 +892,13 @@ namespace ReportMate.WindowsClient.Services.Modules
                 }
 
                 // Load data using source generator context
-                var items = JsonSerializer.Deserialize(File.ReadAllText(itemsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
-                var sessions = JsonSerializer.Deserialize(File.ReadAllText(sessionsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
+                var items = JsonSerializer.Deserialize(SharedFileReader.ReadAllText(itemsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
+                var sessions = JsonSerializer.Deserialize(SharedFileReader.ReadAllText(sessionsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
                 
                 List<Dictionary<string, object>>? events = null;
                 if (File.Exists(eventsPath))
                 {
-                    events = JsonSerializer.Deserialize(File.ReadAllText(eventsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
+                    events = JsonSerializer.Deserialize(SharedFileReader.ReadAllText(eventsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
                 }
 
                 if (items == null || sessions == null)
@@ -942,7 +941,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                     // Check recent attempts for status
                     if (item.ContainsKey("recent_attempts") && item["recent_attempts"] is JsonElement attemptsElement)
                     {
-                        var attempts = JsonSerializer.Deserialize<List<Dictionary<string, object>>>(attemptsElement.GetRawText());
+                        var attempts = JsonSerializer.Deserialize(attemptsElement.GetRawText(), ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.ListDictionaryStringObject);
                         if (attempts?.Any() == true)
                         {
                             var latestAttempt = attempts.OrderByDescending(a => a.GetValueOrDefault("timestamp", "")?.ToString()).FirstOrDefault();
@@ -1019,7 +1018,7 @@ namespace ReportMate.WindowsClient.Services.Modules
 
                 // Calculate cache size
                 var cachePath = latestSession.ContainsKey("config") && latestSession["config"] is JsonElement configElement
-                    ? JsonSerializer.Deserialize<Dictionary<string, object>>(configElement.GetRawText())?.GetValueOrDefault("cache_path", "")?.ToString()
+                    ? JsonSerializer.Deserialize(configElement.GetRawText(), ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.DictionaryStringObject)?.GetValueOrDefault("cache_path", "")?.ToString()
                     : "";
                     
                 var cacheSizeMb = 0.0;
@@ -1221,8 +1220,8 @@ namespace ReportMate.WindowsClient.Services.Modules
                 }
 
                 // Load and process the Cimian reports using source generator context
-                var items = JsonSerializer.Deserialize(File.ReadAllText(itemsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
-                var sessions = JsonSerializer.Deserialize(File.ReadAllText(sessionsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
+                var items = JsonSerializer.Deserialize(SharedFileReader.ReadAllText(itemsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
+                var sessions = JsonSerializer.Deserialize(SharedFileReader.ReadAllText(sessionsPath), ReportMateJsonContext.Default.ListDictionaryStringObject);
                 
                 if (items == null || sessions == null)
                 {
@@ -1249,7 +1248,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                 // Update Cimian configuration from latest session
                 if (latestSession.ContainsKey("config") && latestSession["config"] is JsonElement configElement)
                 {
-                    data.Cimian.Config = JsonSerializer.Deserialize<Dictionary<string, object>>(configElement.GetRawText()) ?? new();
+                    data.Cimian.Config = JsonSerializer.Deserialize(configElement.GetRawText(), ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.DictionaryStringObject) ?? new();
                 }
 
                 // Process managed packages with clean status mapping
@@ -1424,7 +1423,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                     return null;
                 }
 
-                var json = File.ReadAllText(sessionFile);
+                var json = SharedFileReader.ReadAllText(sessionFile);
                 using var document = JsonDocument.Parse(json);
                 var root = document.RootElement;
 
@@ -1759,8 +1758,8 @@ namespace ReportMate.WindowsClient.Services.Modules
                     return events;
                 }
 
-                var lines = File.ReadAllLines(eventsFile);
-                _logger.LogDebug("Reading {LineCount} lines from events.jsonl in session {SessionId}", lines.Length, sessionId);
+                var lines = SharedFileReader.ReadCompleteLines(eventsFile);
+                _logger.LogDebug("Reading {LineCount} lines from events.jsonl in session {SessionId}", lines.Count, sessionId);
                 
                 // Read ALL events from the session (not just last 20)
                 foreach (var line in lines)
@@ -1926,7 +1925,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                     return sessions;
                 }
 
-                var json = File.ReadAllText(filePath);
+                var json = SharedFileReader.ReadAllText(filePath);
                 using var document = JsonDocument.Parse(json);
 
                 // sessions.json is expected to be a JSON array. If Cimian writes
@@ -2076,6 +2075,55 @@ namespace ReportMate.WindowsClient.Services.Modules
             return sessions;
         }
 
+        /// <summary>
+        /// One JSON value as a plain object: strings, numbers, booleans, lists and
+        /// dictionaries, nested to any depth. Cimian's items report holds arrays of
+        /// strings as well as arrays of objects, and numbers that are not Int32.
+        /// </summary>
+        internal static object JsonValue(JsonElement value)
+        {
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.String:
+                    return value.GetString() ?? "";
+                case JsonValueKind.Number:
+                    if (value.TryGetInt32(out var i)) return i;
+                    if (value.TryGetInt64(out var l)) return l;
+                    return value.GetDouble();
+                case JsonValueKind.True:
+                    return true;
+                case JsonValueKind.False:
+                    return false;
+                case JsonValueKind.Array:
+                    // An array of objects stays a list of dictionaries, the shape the
+                    // recent_attempts readers expect; any other array is a plain list.
+                    if (value.EnumerateArray().All(e => e.ValueKind == JsonValueKind.Object))
+                    {
+                        var records = new List<Dictionary<string, object>>();
+                        foreach (var element in value.EnumerateArray())
+                        {
+                            records.Add((Dictionary<string, object>)JsonValue(element));
+                        }
+                        return records;
+                    }
+                    var list = new List<object>();
+                    foreach (var element in value.EnumerateArray())
+                    {
+                        list.Add(JsonValue(element));
+                    }
+                    return list;
+                case JsonValueKind.Object:
+                    var map = new Dictionary<string, object>();
+                    foreach (var property in value.EnumerateObject())
+                    {
+                        map[property.Name] = JsonValue(property.Value);
+                    }
+                    return map;
+                default:
+                    return "";
+            }
+        }
+
         private List<Dictionary<string, object>> ReadCimianItemsReport(string filePath)
         {
             var items = new List<Dictionary<string, object>>();
@@ -2088,7 +2136,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                     return items;
                 }
 
-                var json = File.ReadAllText(filePath);
+                var json = SharedFileReader.ReadAllText(filePath);
                 if (string.IsNullOrWhiteSpace(json) || json.Trim() == "null")
                 {
                     _logger.LogDebug("Cimian items report is null or empty: {FilePath}", filePath);
@@ -2112,41 +2160,17 @@ namespace ReportMate.WindowsClient.Services.Modules
                 
                 foreach (var itemElement in document.RootElement.EnumerateArray())
                 {
+                    if (itemElement.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
                     var item = new Dictionary<string, object>();
-                    
                     foreach (var property in itemElement.EnumerateObject())
                     {
-                        switch (property.Value.ValueKind)
-                        {
-                            case JsonValueKind.String:
-                                item[property.Name] = property.Value.GetString() ?? "";
-                                break;
-                            case JsonValueKind.Number:
-                                item[property.Name] = property.Value.GetInt32();
-                                break;
-                            case JsonValueKind.True:
-                            case JsonValueKind.False:
-                                item[property.Name] = property.Value.GetBoolean();
-                                break;
-                            case JsonValueKind.Array:
-                                var arrayItems = new List<Dictionary<string, object>>();
-                                foreach (var arrayElement in property.Value.EnumerateArray())
-                                {
-                                    var arrayItem = new Dictionary<string, object>();
-                                    foreach (var arrayProp in arrayElement.EnumerateObject())
-                                    {
-                                        arrayItem[arrayProp.Name] = arrayProp.Value.GetString() ?? "";
-                                    }
-                                    arrayItems.Add(arrayItem);
-                                }
-                                item[property.Name] = arrayItems;
-                                break;
-                            default:
-                                item[property.Name] = property.Value.ToString();
-                                break;
-                        }
+                        item[property.Name] = JsonValue(property.Value);
                     }
-                    
+
                     items.Add(item);
                 }
             }
@@ -2187,7 +2211,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                     return events;
                 }
 
-                var json = File.ReadAllText(filePath);
+                var json = SharedFileReader.ReadAllText(filePath);
                 using var document = JsonDocument.Parse(json);
                 
                 // Handle null or empty JSON

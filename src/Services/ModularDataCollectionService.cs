@@ -147,6 +147,10 @@ namespace ReportMate.WindowsClient.Services
                         // Log completion with checkmark
                         _logger.LogInformation("✓ Module {ModuleId} completed", processor.ModuleId);
                     }
+                    catch (ModuleSkippedException ex)
+                    {
+                        _logger.LogInformation("Module {ModuleId} skipped: {Reason}", processor.ModuleId, ex.Message);
+                    }
                     catch (Exception ex)
                     {
                         _logger.LogError(ex, "Error processing module {ModuleId}", processor.ModuleId);
@@ -692,7 +696,8 @@ namespace ReportMate.WindowsClient.Services
                         var jsonOptions = new JsonSerializerOptions
                         {
                             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                            TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+                            PropertyNameCaseInsensitive = true,
+                            TypeInfoResolver = ReportMate.WindowsClient.Models.ReportMateJsonContext.Default,
                             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping // Prevent unnecessary Unicode escaping
                         };
                         
@@ -777,11 +782,20 @@ namespace ReportMate.WindowsClient.Services
             {
                 var results = new Dictionary<string, List<Dictionary<string, object>>>();
                 var current = 0;
+                var runDeepStorage = StorageQueryPolicy.ShouldRunDeepQueries(
+                    Program.CurrentStorageMode, StorageQueryPolicy.LastAnalysisTime(), DateTime.UtcNow);
                 
                 foreach (var kvp in modularQueries)
                 {
                     current++;
                     string? queryString = null;
+
+                    var isDeepStorageQuery = StorageQueryPolicy.IsDeepQuery(kvp.Key);
+                    if (isDeepStorageQuery && !runDeepStorage)
+                    {
+                        results[kvp.Key] = new List<Dictionary<string, object>>();
+                        continue;
+                    }
                     
                     try
                     {
@@ -807,7 +821,8 @@ namespace ReportMate.WindowsClient.Services
                         // Show progress with cool progress bar for osquery execution
                         ConsoleFormatter.WriteQueryProgress(kvp.Key, current, modularQueries.Count);
                         
-                        var queryResult = await _osQueryService.ExecuteQueryAsync(queryString);
+                        var queryResult = await _osQueryService.ExecuteQueryAsync(
+                            queryString, isDeepStorageQuery ? StorageQueryPolicy.DeepQueryTimeout : null);
                         
                         if (queryResult != null && queryResult.Count > 0)
                         {

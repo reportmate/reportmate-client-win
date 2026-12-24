@@ -1649,6 +1649,17 @@ function Get-FolderFootprint {
         /// <summary>
         /// Clean NPU names by removing INF file prefixes and extracting readable names
         /// </summary>
+        private static JsonElement[] ParseJsonElementArray(string json)
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.ValueKind switch
+            {
+                JsonValueKind.Array => doc.RootElement.EnumerateArray().Select(e => e.Clone()).ToArray(),
+                JsonValueKind.Object => new[] { doc.RootElement.Clone() },
+                _ => Array.Empty<JsonElement>()
+            };
+        }
+
         private string CleanNpuName(string? npuName)
         {
             if (string.IsNullOrEmpty(npuName))
@@ -2823,7 +2834,7 @@ function Get-FolderFootprint {
                 {
                     try
                     {
-                        var npuDevices = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement[]>(result);
+                        var npuDevices = ParseJsonElementArray(result);
                         
                         if (npuDevices != null && npuDevices.Length > 0)
                         {
@@ -4068,7 +4079,7 @@ try {
 
                 // Give adequate time for large directories - these can be hundreds of GB
                 var run = BoundedProcess.Run(
-                    new System.Diagnostics.ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -Command \"{script}\""),
+                    new System.Diagnostics.ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"$ProgressPreference='SilentlyContinue'; {script}\""),
                     TimeSpan.FromMinutes(5));
                 if (run.TimedOut)
                 {
@@ -4401,7 +4412,7 @@ try {
             {
                 using var process = new System.Diagnostics.Process();
                 process.StartInfo.FileName = "powershell.exe";
-                process.StartInfo.Arguments = $"-NoProfile -ExecutionPolicy Bypass -Command \"{script.Replace("\"", "\\\"")}\"";
+                process.StartInfo.Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{BoundedProcess.WithSilentProgress(script).Replace("\"", "\\\"")}\"";
                 process.StartInfo.UseShellExecute = false;
                 process.StartInfo.RedirectStandardOutput = true;
                 process.StartInfo.RedirectStandardError = true;
@@ -4477,7 +4488,7 @@ try {
                 ";
 
                 var run = BoundedProcess.Run(
-                    new System.Diagnostics.ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -Command \"{script}\""),
+                    new System.Diagnostics.ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"$ProgressPreference='SilentlyContinue'; {script}\""),
                     TimeSpan.FromSeconds(60));
                 if (run.TimedOut)
                 {

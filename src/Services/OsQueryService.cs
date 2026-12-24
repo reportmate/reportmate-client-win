@@ -30,6 +30,13 @@ public class OsQueryService : IOsQueryService
     private readonly IConfiguration _configuration;
     private readonly string _osqueryPath;
 
+    // osqueryi does not disappear in the middle of a run, so one successful
+    // probe is enough for the life of the process. Re-probing before every
+    // query made a loaded machine (an evening lab session, a render, an
+    // install) report "osquery is not available" for whole modules.
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(30);
+    private static string? s_probedPath;
+
     public OsQueryService(ILogger<OsQueryService> logger, IConfiguration configuration)
     {
         _logger = logger;
@@ -44,9 +51,11 @@ public class OsQueryService : IOsQueryService
         var queryFile = Path.Combine(Path.GetTempPath(), $"osquery_{Guid.NewGuid():N}.sql");
         try
         {
-            if (!await IsOsQueryAvailableAsync())
+            // Only a missing executable is fatal here. Whether osqueryi is slow
+            // to start is governed by the query's own timeout, not a probe.
+            if (!File.Exists(_osqueryPath))
             {
-                throw new InvalidOperationException("osquery is not available");
+                throw new InvalidOperationException($"osquery is not available: {_osqueryPath} not found");
             }
 
             _logger.LogDebug("Executing osquery: {Query}", query);
@@ -290,8 +299,17 @@ public class OsQueryService : IOsQueryService
                 CreateNoWindow = true
             };
 
-            var run = await BoundedProcess.RunAsync(startInfo, TimeSpan.FromSeconds(5));
+            if (string.Equals(s_probedPath, _osqueryPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var run = await BoundedProcess.RunAsync(startInfo, ProbeTimeout);
             var isAvailable = run.Succeeded;
+            if (isAvailable)
+            {
+                s_probedPath = _osqueryPath;
+            }
             _logger.LogDebug("osquery availability check: {IsAvailable}", isAvailable);
             
             return isAvailable;

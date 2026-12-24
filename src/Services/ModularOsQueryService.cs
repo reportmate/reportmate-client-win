@@ -288,11 +288,11 @@ namespace ReportMate.WindowsClient.Services
                 {
                     _logger.LogInformation(" Loading unified osquery configuration as fallback");
                     var unifiedJson = File.ReadAllText(unifiedFile);
-                    var unified = JsonSerializer.Deserialize<Dictionary<string, object>>(unifiedJson);
+                    var unified = JsonSerializer.Deserialize(unifiedJson, ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.DictionaryStringObject);
                     
                     if (unified?.ContainsKey("queries") == true)
                     {
-                        return JsonSerializer.Deserialize<Dictionary<string, object>>(unified["queries"].ToString() ?? "{}") ?? new Dictionary<string, object>();
+                        return JsonSerializer.Deserialize(unified["queries"].ToString() ?? "{}", ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.DictionaryStringObject) ?? new Dictionary<string, object>();
                     }
                 }
 

@@ -32,6 +32,12 @@ namespace ReportMate.WindowsClient.Services
 
     public class CimianIntegrationService : ICimianIntegrationService
     {
+        private static readonly JsonSerializerOptions CimianJsonOptions = new()
+        {
+            PropertyNameCaseInsensitive = true,
+            TypeInfoResolver = ReportMate.WindowsClient.Models.ReportMateJsonContext.Default
+        };
+
         private readonly ILogger<CimianIntegrationService> _logger;
         private readonly ReportMateClientConfiguration _configuration;
         
@@ -233,10 +239,10 @@ namespace ReportMate.WindowsClient.Services
                     {
                         try
                         {
-                            var json = await File.ReadAllTextAsync(filePath);
+                            var json = SharedFileReader.ReadAllText(filePath);
                             using var document = JsonDocument.Parse(json);
                             reportsData[Path.GetFileNameWithoutExtension(reportFile)] = 
-                                JsonSerializer.Deserialize<object>(json) ?? new object();
+                                JsonSerializer.Deserialize(json, ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.Object) ?? new object();
                         }
                         catch (Exception ex)
                         {
@@ -259,29 +265,29 @@ namespace ReportMate.WindowsClient.Services
             try
             {
                 // Create a ReportMate data export that follows Cimian's structured logging format
-                var exportData = new
+                var exportData = new Dictionary<string, object>
                 {
-                    export_timestamp = DateTime.UtcNow.ToString("O"),
-                    source = "ReportMate",
-                    version = "1.0.0",
-                    device_id = _configuration.DeviceId ?? "unknown",
-                    platform = "Windows",
-                    data_collection = new
+                    ["export_timestamp"] = DateTime.UtcNow.ToString("O"),
+                    ["source"] = "ReportMate",
+                    ["version"] = "1.0.0",
+                    ["device_id"] = _configuration.DeviceId ?? "unknown",
+                    ["platform"] = "Windows",
+                    ["data_collection"] = new Dictionary<string, object>
                     {
-                        api_url = _configuration.ApiUrl,
-                        collection_interval = _configuration.CollectionIntervalSeconds,
-                        last_collection = DateTime.UtcNow.ToString("O"),
-                        modules_enabled = new[] { "hardware", "system", "network", "inventory", "applications", "security", "installs", "management", "peripherals", "identity" }
+                        ["api_url"] = _configuration.ApiUrl ?? string.Empty,
+                        ["collection_interval"] = _configuration.CollectionIntervalSeconds,
+                        ["last_collection"] = DateTime.UtcNow.ToString("O"),
+                        ["modules_enabled"] = new List<object> { "hardware", "system", "network", "inventory", "applications", "security", "installs", "management", "peripherals", "identity" }
                     },
-                    cimian_integration = new
+                    ["cimian_integration"] = new Dictionary<string, object>
                     {
-                        enabled = _configuration.CimianIntegrationEnabled,
-                        status = await IsCimianInstalledAsync() ? "detected" : "not_detected",
-                        bootstrap_mode = File.Exists(BOOTSTRAP_FLAG_FILE)
+                        ["enabled"] = _configuration.CimianIntegrationEnabled,
+                        ["status"] = await IsCimianInstalledAsync() ? "detected" : "not_detected",
+                        ["bootstrap_mode"] = File.Exists(BOOTSTRAP_FLAG_FILE)
                     }
                 };
 
-                var json = JsonSerializer.Serialize(exportData, new JsonSerializerOptions 
+                var json = JsonSerializer.Serialize(exportData, new JsonSerializerOptions(ReportMate.WindowsClient.Models.ReportMateJsonContext.Default.Options)
                 { 
                     WriteIndented = true 
                 });
@@ -308,7 +314,7 @@ namespace ReportMate.WindowsClient.Services
                     return null;
                 }
 
-                var json = await File.ReadAllTextAsync(sessionFile);
+                var json = SharedFileReader.ReadAllText(sessionFile);
                 using var document = JsonDocument.Parse(json);
                 var root = document.RootElement;
 
@@ -475,8 +481,8 @@ namespace ReportMate.WindowsClient.Services
                     return null;
                 }
 
-                var jsonContent = await File.ReadAllTextAsync(sessionsPath);
-                var sessionData = JsonSerializer.Deserialize<CimianSessionData>(jsonContent);
+                var jsonContent = SharedFileReader.ReadAllText(sessionsPath);
+                var sessionData = JsonSerializer.Deserialize<CimianSessionData>(jsonContent, CimianJsonOptions);
                 
                 _logger.LogDebug("Loaded session data: {SessionId}", sessionData?.SessionId ?? "unknown");
                 return sessionData;
@@ -502,8 +508,8 @@ namespace ReportMate.WindowsClient.Services
                     return new List<CimianPackageItem>();
                 }
 
-                var jsonContent = await File.ReadAllTextAsync(itemsPath);
-                var items = JsonSerializer.Deserialize<List<CimianPackageItem>>(jsonContent);
+                var jsonContent = SharedFileReader.ReadAllText(itemsPath);
+                var items = JsonSerializer.Deserialize<List<CimianPackageItem>>(jsonContent, CimianJsonOptions);
                 
                 _logger.LogDebug("Loaded {Count} package items from items.json", items?.Count ?? 0);
                 return items ?? new List<CimianPackageItem>();
@@ -538,7 +544,7 @@ namespace ReportMate.WindowsClient.Services
                     
                     try
                     {
-                        var eventData = JsonSerializer.Deserialize<CimianEventData>(line);
+                        var eventData = JsonSerializer.Deserialize<CimianEventData>(line, CimianJsonOptions);
                         if (eventData != null)
                         {
                             events.Add(eventData);

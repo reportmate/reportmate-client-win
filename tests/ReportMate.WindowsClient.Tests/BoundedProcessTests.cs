@@ -67,8 +67,12 @@ namespace ReportMate.WindowsClient.Tests
         }
 
         [Fact]
-        public void TheSummaryIsTheFirstNonEmptyLine() =>
-            Assert.Equal("try {", PowerShellRunner.Summarize("\r\n   \r\n  try {\r\n  Get-Thing\r\n}"));
+        public void TheSummaryIsTheFirstLineThatDoesWork() =>
+            Assert.Equal("Get-Thing", PowerShellRunner.Summarize("\r\n   \r\n  try {\r\n  Get-Thing\r\n}"));
+
+        [Fact]
+        public void AScriptOfOnlyScaffoldingFallsBackToItsFirstLine() =>
+            Assert.Equal("try {", PowerShellRunner.Summarize("try {\n}"));
     }
 
     public class ComputerSystemIdentityTests
