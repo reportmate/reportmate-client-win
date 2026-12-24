@@ -17,13 +17,7 @@ namespace ReportMate.WindowsClient.Services.Modules
 
         private static readonly HashSet<string> DeepQueries = new(StringComparer.OrdinalIgnoreCase)
         {
-            "storage_program_files_analysis",
-            "storage_program_files_x86_analysis",
-            "storage_users_analysis",
-            "storage_windows_analysis",
             "storage_large_files",
-            "storage_cache_directories",
-            "storage_drive_summary",
         };
 
         public static bool IsDeepQuery(string queryName) => DeepQueries.Contains(queryName);
@@ -36,12 +30,16 @@ namespace ReportMate.WindowsClient.Services.Modules
                 _ => lastAnalysisUtc is null || nowUtc - lastAnalysisUtc.Value >= AnalysisValidity,
             };
 
-        public static DateTime? LastAnalysisTime()
-        {
-            var path = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "ManagedReports", "cache", "storage_analysis.json");
-            return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null;
-        }
+        // Versioned, so a cache written by an earlier version is never read back.
+        public static string CachePath => CacheFile("storage_analysis_v2.json");
+
+        public static string LegacyCachePath => CacheFile("storage_analysis.json");
+
+        public static DateTime? LastAnalysisTime() =>
+            File.Exists(CachePath) ? File.GetLastWriteTimeUtc(CachePath) : null;
+
+        private static string CacheFile(string name) => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "ManagedReports", "cache", name);
     }
 }

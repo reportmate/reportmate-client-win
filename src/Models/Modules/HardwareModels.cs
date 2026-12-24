@@ -100,6 +100,9 @@ namespace ReportMate.WindowsClient.Models.Modules
         public double PercentageOfDrive { get; set; }
         public string FormattedSize { get; set; } = string.Empty;
         public DirectoryCategory Category { get; set; } = DirectoryCategory.Other;
+
+        /// <summary>"complete", "partial" (Size is a lower bound) or "unknown".</summary>
+        public string? MeasurementStatus { get; set; }
     }
 
     public class FileInformation

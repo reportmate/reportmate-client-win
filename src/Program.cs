@@ -1446,6 +1446,11 @@ public class Program
                 return 1;
             }
 
+            if (unifiedPayload.Hardware != null)
+            {
+                Services.Modules.StorageScanner.RemoveUnmeasured(unifiedPayload.Hardware.Storage);
+            }
+
             if (verbose > 0)
             {
                 Logger.Info("Device ID: {0}", unifiedPayload.Metadata.DeviceId);

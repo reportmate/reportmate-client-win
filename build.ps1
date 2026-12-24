@@ -656,7 +656,7 @@ Write-Step "Generating per-module versions from git history..."
 
 $moduleFileMap = @{
     "applications" = @("src/Services/Modules/ApplicationsModuleProcessor.cs", "src/Models/Modules/ApplicationsModels.cs", "build/resources/osquery/modules/applications.json")
-    "hardware"     = @("src/Services/Modules/HardwareModuleProcessor.cs", "src/Models/Modules/HardwareModels.cs", "build/resources/osquery/modules/hardware.json")
+    "hardware"     = @("src/Services/Modules/HardwareModuleProcessor.cs", "src/Models/Modules/HardwareModels.cs", "src/Services/Modules/StorageScanner.cs", "build/resources/osquery/modules/hardware.json")
     "identity"     = @("src/Services/Modules/IdentityModuleProcessor.cs", "src/Models/Modules/IdentityModels.cs", "build/resources/osquery/modules/identity.json")
     "installs"     = @("src/Services/Modules/InstallsModuleProcessor.cs", "src/Models/Modules/InstallsModels.cs", "build/resources/osquery/modules/installs.json")
     "inventory"    = @("src/Services/Modules/InventoryModuleProcessor.cs", "src/Models/Modules/InventoryModels.cs", "build/resources/osquery/modules/inventory.json")
