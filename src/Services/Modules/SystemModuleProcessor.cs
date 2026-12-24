@@ -102,7 +102,7 @@ namespace ReportMate.WindowsClient.Services.Modules
                 var installDateStr = GetStringValue(os, "install_date");
                 if (!string.IsNullOrEmpty(installDateStr) && long.TryParse(installDateStr, out var installDateUnix))
                 {
-                    data.OperatingSystem.InstallDate = DateTimeOffset.FromUnixTimeSeconds(installDateUnix).DateTime;
+                    data.OperatingSystem.InstallDate = InstallDateFromUnix(installDateUnix);
                 }
             }
 
@@ -1133,6 +1133,13 @@ Write-Output ""$licStatus|$licName|$partialKey|$hasFirmware|$licSource|$firmware
 
             return Task.FromResult(events);
         }
+
+        /// <summary>
+        /// The OS install time in this computer's own time zone. The local kind makes the JSON
+        /// carry the UTC offset, so a reader can show the local time or convert it exactly.
+        /// </summary>
+        internal static DateTime InstallDateFromUnix(long unixSeconds) =>
+            DateTimeOffset.FromUnixTimeSeconds(unixSeconds).LocalDateTime;
 
         /// <summary>
         /// Record whether this OS has been upgraded over, and when it last was.
