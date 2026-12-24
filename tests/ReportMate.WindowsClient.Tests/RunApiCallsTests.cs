@@ -44,12 +44,6 @@ public class RunApiCallsTests
     {
         public List<string> Calls { get; } = new();
 
-        public Task<bool> SendDeviceDataAsync(DeviceDataRequest deviceData)
-        {
-            Calls.Add(nameof(SendDeviceDataAsync));
-            return Task.FromResult(true);
-        }
-
         public Task<bool> SendUnifiedPayloadAsync(UnifiedDevicePayload payload)
         {
             Calls.Add(nameof(SendUnifiedPayloadAsync));

@@ -567,7 +567,7 @@ public class Program
                 }
                 else
                 {
-                    Logger.Info("Expected Flow: 1) Detect Serial 2) Check Registration 3) Register if needed 4) {0}", 
+                    Logger.Info("Expected Flow: 1) Detect Serial 2) {0}", 
                         collectOnly ? "Collect Data (NO TRANSMISSION)" : "Send Data");
                 }
             }
@@ -576,7 +576,7 @@ public class Program
             var version = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
             var versionString = version != null ? $"{version.Major:D4}.{version.Minor:D2}.{version.Build:D2}.{version.Revision:D4}" : "1.0.0";
             
-            _logger!.LogInformation("ReportMate v{Version} - Device Registration & Data Collection", versionString);
+            _logger!.LogInformation("ReportMate v{Version} - Data Collection", versionString);
             
             // --hello sends the envelope alone and ignores any module selection
             if (HelloRequested)
@@ -646,9 +646,9 @@ public class Program
             if (verbose > 0)
             {
                 Logger.Debug("DataCollectionService retrieved successfully");
-                Logger.Info("Calling CollectAndSendDataAsync - this will handle registration and {0}", 
+                Logger.Info("Calling CollectAndSendDataAsync - this will handle {0}", 
                     collectOnly ? "data collection only" : "data transmission");
-                _logger!.LogInformation("Calling CollectAndSendDataAsync - this will handle registration and {Mode}", 
+                _logger!.LogInformation("Calling CollectAndSendDataAsync - this will handle {Mode}", 
                     collectOnly ? "data collection only" : "data transmission");
             }
             
@@ -671,7 +671,6 @@ public class Program
                     if (verbose > 0)
                     {
                         Logger.Info("DASHBOARD: Check /device/{0} for new events", deviceId ?? "auto-detected");
-                        Logger.Info("COMPLIANCE: Registration policy enforced successfully");
                     }
                 }
                 return 0;
@@ -681,7 +680,7 @@ public class Program
                 _logger!.LogError("Data collection or transmission failed");
                 if (verbose > 0)
                 {
-                    Logger.Error("IMPACT: Device may not be registered or API issues detected");
+                    Logger.Error("IMPACT: API issues detected");
                     Logger.Error("ACTION REQUIRED: Check logs above for specific failure reasons");
                 }
                 return 1;
