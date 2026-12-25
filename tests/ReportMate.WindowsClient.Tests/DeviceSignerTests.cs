@@ -76,6 +76,16 @@ public class DeviceSignerTests
     }
 
     [Theory]
+    [InlineData("S-1-5-18", true)]
+    [InlineData("S-1-5-32-544", true)]
+    [InlineData("S-1-5-32-545", false)]
+    [InlineData("S-1-5-21-1-2-3-1001", false)]
+    public void OnlyKeysOwnedBySystemOrAdministratorsAreUsed(string sid, bool trusted)
+    {
+        Assert.Equal(trusted, DeviceSigner.TrustedOwner(new System.Security.Principal.SecurityIdentifier(sid)));
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("Off")]

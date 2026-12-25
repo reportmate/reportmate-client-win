@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 using System.Text;
 using Microsoft.Extensions.Logging;
 
@@ -221,12 +222,31 @@ internal sealed class DeviceSigner
             text => Try(() => ec.SignData(text, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence), logger));
     }
 
+    private const string DescriptorProperty = "Security Descr";
+    private const CngPropertyOptions OwnerSecurityInformation = (CngPropertyOptions)1;
+    private const CngPropertyOptions DaclSecurityInformation = (CngPropertyOptions)4;
+
+    internal static RawSecurityDescriptor Descriptor(CngKey key) => new(
+        key.GetProperty(DescriptorProperty, OwnerSecurityInformation | DaclSecurityInformation).GetValue()!, 0);
+
+    /// <summary>SYSTEM or the Administrators group, which a standard user cannot set as owner.</summary>
+    internal static bool TrustedOwner(SecurityIdentifier? owner) =>
+        owner is not null && (owner.IsWellKnown(WellKnownSidType.LocalSystemSid)
+            || owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid));
+
     internal static CngKey? OpenOrCreate(string name, CngProvider provider, ILogger logger)
     {
         try
         {
             if (CngKey.Exists(name, provider, CngKeyOpenOptions.MachineKey))
-                return CngKey.Open(name, provider, CngKeyOpenOptions.MachineKey);
+            {
+                var existing = CngKey.Open(name, provider, CngKeyOpenOptions.MachineKey);
+                if (TrustedOwner(Descriptor(existing).Owner)) return existing;
+                // Another user can create a machine key under this name and keep a copy.
+                existing.Dispose();
+                logger.LogWarning("The key '{Name}' was not created by SYSTEM or an administrator; it is not used", name);
+                return null;
+            }
 
             var parameters = new CngKeyCreationParameters
             {
@@ -238,8 +258,7 @@ internal sealed class DeviceSigner
             var security = new RawSecurityDescriptor("D:P(A;;GA;;;SY)(A;;GA;;;BA)");
             var descriptor = new byte[security.BinaryLength];
             security.GetBinaryForm(descriptor, 0);
-            const CngPropertyOptions daclSecurityInformation = (CngPropertyOptions)4;
-            parameters.Parameters.Add(new CngProperty("Security Descr", descriptor, daclSecurityInformation));
+            parameters.Parameters.Add(new CngProperty(DescriptorProperty, descriptor, DaclSecurityInformation));
             return CngKey.Create(CngAlgorithm.ECDsaP256, name, parameters);
         }
         catch (CryptographicException ex)
