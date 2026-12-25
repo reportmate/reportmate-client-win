@@ -2534,7 +2534,7 @@ try {
         {
             try
             {
-                // Expected format: "RODCHRISTIANSEN<20>  UNIQUE      Registered"
+                // Expected format: "WORKSTATION01<20>  UNIQUE      Registered"
                 var trimmedLine = line.Trim();
                 
                 // Use regex to parse the structured format
