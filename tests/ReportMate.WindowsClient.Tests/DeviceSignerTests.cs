@@ -84,6 +84,10 @@ public class DeviceSignerTests
         Assert.True(Verifies(certificatePublic, text, headers["X-Device-Signature"]));
     }
 
+    private const string Usual = "ReportMate Device Identity";
+
+    private static KeyRecord Describe(string name, string key) => new(name, DeviceSigner.SoftwareProvider, key);
+
     [Theory]
     [InlineData(false, true, true)]
     [InlineData(true, true, true)]
@@ -94,7 +98,7 @@ public class DeviceSignerTests
         var asked = new List<string>();
         var discarded = 0;
         var marked = false;
-        string? written = null;
+        KeyRecord? written = null;
 
         var key = DeviceSigner.Choose<string>(
             (name, _) =>
@@ -102,18 +106,18 @@ public class DeviceSignerTests
                 asked.Add(name);
                 return blocked && asked.Count == 1 ? new KeyAttempt<string>(null, Blocked: true) : new KeyAttempt<string>(name);
             },
-            null, name => { Assert.True(marked || !blocked, "marked first"); written = name; return canRecord; }, _ => discarded++,
-            () => marked = canMark);
+            null, Describe, record => { Assert.True(marked || !blocked, "marked first"); written = record; return canRecord; },
+            _ => discarded++, () => marked = canMark);
 
         if (!blocked)
         {
-            Assert.Equal("ReportMate Device Identity", key);
+            Assert.Equal(Usual, key);
             Assert.False(marked);
-            Assert.Equal(key, written);
+            Assert.Equal(Describe(Usual, Usual), written);
             return;
         }
         Assert.NotEqual(asked[0], asked[1]);
-        Assert.Equal(canMark ? asked[1] : null, written);
+        Assert.Equal(canMark ? Describe(asked[1], asked[1]) : null, written);
         Assert.Equal(canRecord && canMark ? asked[1] : null, key);
         Assert.Equal(canRecord && canMark ? 0 : 1, discarded);
     }
@@ -124,9 +128,94 @@ public class DeviceSignerTests
         var asked = 0;
         Assert.Null(DeviceSigner.Choose<string>(
             (_, _) => { asked++; return new KeyAttempt<string>(null, Unreadable: true); },
-            null, _ => throw new InvalidOperationException(), _ => throw new InvalidOperationException(),
+            null, Describe, _ => throw new InvalidOperationException(), _ => throw new InvalidOperationException(),
             () => throw new InvalidOperationException()));
         Assert.Equal(1, asked);
+    }
+
+    /// <summary>A computer's keys, one per provider under a name, or a TPM that errs.</summary>
+    private sealed class Providers
+    {
+        public string? Tpm;
+        public string? Software;
+        public bool TpmErrs;
+        public List<(string Provider, bool Ours, bool Create)> Asked { get; } = new();
+
+        public KeyAttempt<string> Open(string provider, bool ours, bool create)
+        {
+            Asked.Add((provider, ours, create));
+            var tpm = provider == DeviceSigner.PlatformProvider;
+            if (tpm && TpmErrs) return DeviceSigner.Failed<string>(true, ours, unchecked((int)0x80090030));
+            var key = tpm ? Tpm : Software;
+            if (key is null && create)
+            {
+                key = "new";
+                if (tpm) Tpm = key; else Software = key;
+            }
+            return new KeyAttempt<string>(key);
+        }
+
+        public KeyAttempt<string> Find(KeyRecord? held) => DeviceSigner.Find(held, Open, key => key);
+    }
+
+    [Fact]
+    public void ARecordedSoftwareKeyIsUsedWhateverTheTpmSays()
+    {
+        var computer = new Providers { Software = "mine", TpmErrs = true };
+
+        Assert.Equal("mine", computer.Find(new KeyRecord(Usual, DeviceSigner.SoftwareProvider, "mine")).Key);
+        Assert.Equal((DeviceSigner.SoftwareProvider, true, false), Assert.Single(computer.Asked));
+    }
+
+    [Fact]
+    public void ATpmErrorOnARecordedTpmKeyKeepsItAndMakesNoSoftwareKey()
+    {
+        var computer = new Providers { TpmErrs = true };
+
+        Assert.Equal(new KeyAttempt<string>(null, Unreadable: true),
+            computer.Find(new KeyRecord(Usual, DeviceSigner.PlatformProvider, "mine")));
+        Assert.Equal((DeviceSigner.PlatformProvider, true, false), Assert.Single(computer.Asked));
+        Assert.Null(computer.Software);
+    }
+
+    [Theory]
+    [InlineData(DeviceSigner.PlatformProvider)]
+    [InlineData(DeviceSigner.SoftwareProvider)]
+    public void AKeyThatIsNotTheRecordedOneIsReplacedAndMarked(string provider)
+    {
+        var computer = new Providers { Tpm = "other", Software = "other" };
+        var recorded = new KeyRecord(Usual, provider, "mine");
+        Assert.Equal(new KeyAttempt<string>(null, Blocked: true, Untrusted: true), computer.Find(recorded));
+
+        var marked = false;
+        KeyRecord? written = null;
+        var key = DeviceSigner.Choose<string>(
+            (name, held) => name == Usual ? computer.Find(held) : new KeyAttempt<string>("fresh"),
+            recorded, Describe, record => { written = record; return true; }, _ => { }, () => marked = true);
+
+        Assert.Equal("fresh", key);
+        Assert.True(marked);
+        Assert.StartsWith(Usual + " ", written!.Name);
+        Assert.Equal("fresh", written.PublicKeyHash);
+    }
+
+    [Fact]
+    public void ARecordedKeyThatIsGoneIsMadeAgainTpmFirst()
+    {
+        var computer = new Providers();
+
+        Assert.Equal("new", computer.Find(new KeyRecord(Usual, DeviceSigner.SoftwareProvider, "mine")).Key);
+        Assert.Equal("new", computer.Tpm);
+        Assert.Null(computer.Software);
+    }
+
+    [Fact]
+    public void WithNoRecordAKeyIsNotTakenForTheClientsOwn()
+    {
+        var computer = new Providers { TpmErrs = true };
+
+        Assert.Equal(new KeyAttempt<string>(null, Blocked: true, Untrusted: true), computer.Find(null));
+        Assert.Null(computer.Software);
     }
 
     [Theory]
@@ -161,15 +250,15 @@ public class DeviceSignerTests
     [Fact]
     public void TheRecordedNameIsUsedAgainAndAnythingElseIsNot()
     {
-        const string usual = "ReportMate Device Identity";
-        foreach (var (recorded, used, ours) in new[] { (usual + " abc", usual + " abc", true), ("Another key", usual, false), (usual, usual, true), (null, usual, false) })
+        foreach (var (recorded, used) in new[] { (Usual + " abc", Usual + " abc"), ("Another key", Usual), (Usual, Usual), (null, Usual) })
         {
-            string? written = null;
+            var record = recorded is null ? null : Describe(recorded, used);
+            var written = new List<KeyRecord>();
             Assert.Equal(used, DeviceSigner.Choose<string>(
-                (name, known) => { Assert.Equal(ours, known); return new KeyAttempt<string>(name); },
-                recorded, name => { written = name; return false; }, _ => { }, () => false));
-            // A name already on record is not written again.
-            Assert.Equal(ours ? null : used, written);
+                (name, held) => { Assert.Equal(recorded == used ? record : null, held); return new KeyAttempt<string>(name); },
+                record, (name, _) => Describe(name, used), r => { written.Add(r); return false; }, _ => { }, () => false));
+            // A key already on record is not written again.
+            Assert.Equal(recorded == used ? 0 : 1, written.Count);
         }
     }
 
@@ -185,7 +274,7 @@ public class DeviceSignerTests
         var provider = CngProvider.MicrosoftSoftwareKeyStorageProvider;
         var name = "ReportMate Test " + Guid.NewGuid().ToString("N");
         KeyAttempt<CngKey> Attempt(bool ours) => DeviceSigner.OpenOrCreate(name, provider, ours, NullLogger.Instance,
-            (_, _) => throw new CryptographicException(unchecked((int)error)));
+            isThere: (_, _) => throw new CryptographicException(unchecked((int)error)));
 
         Assert.Equal(new KeyAttempt<CngKey>(null, Blocked: true, Untrusted: true), Attempt(false));
         Assert.Equal(new KeyAttempt<CngKey>(null, Unreadable: true), Attempt(true));

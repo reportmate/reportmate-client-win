@@ -27,6 +27,9 @@ internal sealed record SigningKey(string Header, byte[] Value, Func<byte[], byte
 internal readonly record struct KeyAttempt<T>(
     T? Key, bool Blocked = false, bool Untrusted = false, bool Unreadable = false) where T : class;
 
+/// <summary>Which key is the client's own: its name, the provider that holds it, and its public key.</summary>
+internal sealed record KeyRecord(string Name, string? Provider, string? PublicKeyHash);
+
 /// <summary>Remembers, past this run, that a key was replaced and the server has not heard.</summary>
 internal sealed record ReplacedMarker(Func<bool> IsSet, Func<bool> Set, Action Clear);
 
@@ -43,7 +46,8 @@ internal sealed class DeviceSigner
     private const string SignatureVersion = "ReportMate-Signature-v3";
     private const string SignedPath = "/api/v1/events";
     private const string KeyName = "ReportMate Device Identity";
-    private const string PlatformProvider = "Microsoft Platform Crypto Provider";
+    internal const string PlatformProvider = "Microsoft Platform Crypto Provider";
+    internal const string SoftwareProvider = "Microsoft Software Key Storage Provider";
 
     /// <summary>A label sent when signing did not go as set up, so the server can show it.</summary>
     public const string ProblemHeader = "X-Device-Problem";
@@ -248,49 +252,81 @@ internal sealed class DeviceSigner
     /// </summary>
     internal static SigningKey? OwnKey(ReplacedMarker replaced, ILogger logger)
     {
-        KeyAttempt<CngKey> Attempt(string name, bool ours)
-        {
-            var tpm = OpenOrCreate(name, new CngProvider(PlatformProvider), ours, logger);
-            // A key that is there settles the name. A software key is only for when the
-            // TPM holds none and will not make one.
-            if (tpm.Key is not null || tpm.Untrusted || tpm.Unreadable) return tpm;
-            var software = OpenOrCreate(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, ours, logger);
-            return software.Key is null && !software.Unreadable
-                ? software with { Blocked = tpm.Blocked || software.Blocked }
-                : software;
-        }
+        KeyAttempt<CngKey> Attempt(string name, KeyRecord? held) => Find(
+            held,
+            (provider, ours, create) => OpenOrCreate(name, new CngProvider(provider), ours, logger, create: create),
+            PublicKeyHash);
 
-        var key = Choose(Attempt, RecordedName(logger), name => RecordName(name, logger), k => k.Delete(), replaced.Set);
+        var key = Choose(
+            Attempt, ReadRecord(logger),
+            (name, k) => new KeyRecord(name, k.Provider!.Provider, PublicKeyHash(k)),
+            record => WriteRecord(record, logger), k => k.Delete(), replaced.Set);
         return key is null ? null : FromKey(key, logger);
     }
 
+    private static string PublicKeyHash(CngKey key)
+    {
+        using var ec = new ECDsaCng(key);
+        return Convert.ToHexString(SHA256.HashData(ec.ExportSubjectPublicKeyInfo()));
+    }
+
     /// <summary>
-    /// The key under the usual name, or under the name used last time. The name of a key
-    /// that was had is written where only an administrator can change it, and that record
-    /// is what says a later error on the name is a fault in the client's own key. When a
-    /// name cannot be used, one nobody could have guessed is taken instead. What is under
-    /// the old name is left there. A recorded key that only could not be read is kept,
-    /// and there is no key this time.
+    /// The key under one name. A recorded key is looked for only in the provider that
+    /// holds it, and it must still be that key: an error there is a fault in the client's
+    /// own key, and a TPM that answers badly does not matter to a key kept in software.
+    /// With no record, or no key where the record says, the TPM is asked first.
     /// </summary>
-    internal static T? Choose<T>(
-        Func<string, bool, KeyAttempt<T>> attempt, string? recorded, Func<string, bool> record, Action<T> discard,
-        Func<bool> markReplaced)
+    internal static KeyAttempt<T> Find<T>(
+        KeyRecord? held, Func<string, bool, bool, KeyAttempt<T>> open, Func<T, string> publicKeyHash)
         where T : class
     {
-        var usual = recorded is not null && recorded.StartsWith(KeyName, StringComparison.Ordinal) ? recorded : KeyName;
-        var first = attempt(usual, usual == recorded);
+        // Asked for a provider, whether the key is the client's own, and whether to make one.
+        if (held is { Provider: PlatformProvider or SoftwareProvider, PublicKeyHash: { } recorded })
+        {
+            var kept = open(held.Provider, true, false);
+            if (kept.Key is not null)
+                return publicKeyHash(kept.Key) == recorded ? kept : new KeyAttempt<T>(null, Blocked: true, Untrusted: true);
+            if (kept.Blocked || kept.Untrusted || kept.Unreadable) return kept;
+        }
+
+        var tpm = open(PlatformProvider, false, true);
+        // A key that is there settles the name. A software key is only for when the TPM
+        // holds none and will not make one.
+        if (tpm.Key is not null || tpm.Untrusted || tpm.Unreadable) return tpm;
+        var software = open(SoftwareProvider, false, true);
+        return software.Key is null && !software.Unreadable
+            ? software with { Blocked = tpm.Blocked || software.Blocked }
+            : software;
+    }
+
+    /// <summary>
+    /// The key under the usual name, or under the name used last time. A key that was had
+    /// is recorded where only an administrator can change it, and that record is what says
+    /// a later error on it is a fault in the client's own key. When a name cannot be used,
+    /// one nobody could have guessed is taken instead. What is under the old name is left
+    /// there. A recorded key that only could not be read is kept, and there is no key this
+    /// time.
+    /// </summary>
+    internal static T? Choose<T>(
+        Func<string, KeyRecord?, KeyAttempt<T>> attempt, KeyRecord? recorded, Func<string, T, KeyRecord> describe,
+        Func<KeyRecord, bool> record, Action<T> discard, Func<bool> markReplaced)
+        where T : class
+    {
+        var named = recorded is not null && recorded.Name.StartsWith(KeyName, StringComparison.Ordinal) ? recorded : null;
+        var usual = named?.Name ?? KeyName;
+        var first = attempt(usual, named);
         if (!first.Blocked)
         {
             // A record that fails to be written is tried again on the next run.
-            if (first.Key is not null && usual != recorded) record(usual);
+            if (first.Key is not null && describe(usual, first.Key) is var had && had != recorded) record(had);
             return first.Key;
         }
 
         var fresh = KeyName + " " + Guid.NewGuid().ToString("N");
-        var second = attempt(fresh, false);
+        var second = attempt(fresh, null);
         if (second.Key is null) return null;
-        // Marked before the name changes, so a change is never one the server misses.
-        if (markReplaced() && record(fresh)) return second.Key;
+        // Marked before the record changes, so a change is never one the server misses.
+        if (markReplaced() && record(describe(fresh, second.Key))) return second.Key;
         // A name that is forgotten would mean a new key on every run.
         discard(second.Key);
         return null;
@@ -298,6 +334,8 @@ internal sealed class DeviceSigner
 
     private const string SettingsKey = @"SOFTWARE\ReportMate";
     private const string NameValue = "DeviceKeyName";
+    private const string ProviderValue = "DeviceKeyProvider";
+    private const string HashValue = "DeviceKeyHash";
     private const string ReplacedValue = "DeviceKeyReplaced";
 
     /// <summary>Beside the key's name, where only an administrator can write.</summary>
@@ -336,31 +374,35 @@ internal sealed class DeviceSigner
             }));
     }
 
-    private static string? RecordedName(ILogger logger)
+    private static KeyRecord? ReadRecord(ILogger logger)
     {
         try
         {
             using var settings = Registry.LocalMachine.OpenSubKey(SettingsKey);
-            return settings?.GetValue(NameValue) as string;
+            return settings?.GetValue(NameValue) is string name
+                ? new KeyRecord(name, settings.GetValue(ProviderValue) as string, settings.GetValue(HashValue) as string)
+                : null;
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
         {
-            logger.LogDebug("The key name could not be read: {Error}", ex.Message);
+            logger.LogDebug("The key record could not be read: {Error}", ex.Message);
             return null;
         }
     }
 
-    private static bool RecordName(string name, ILogger logger)
+    private static bool WriteRecord(KeyRecord record, ILogger logger)
     {
         try
         {
             using var settings = Registry.LocalMachine.CreateSubKey(SettingsKey);
-            settings.SetValue(NameValue, name, RegistryValueKind.String);
+            settings.SetValue(NameValue, record.Name, RegistryValueKind.String);
+            settings.SetValue(ProviderValue, record.Provider!, RegistryValueKind.String);
+            settings.SetValue(HashValue, record.PublicKeyHash!, RegistryValueKind.String);
             return true;
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
         {
-            logger.LogWarning("The key name could not be recorded: {Error}", ex.Message);
+            logger.LogWarning("The key could not be recorded: {Error}", ex.Message);
             return false;
         }
     }
@@ -389,7 +431,8 @@ internal sealed class DeviceSigner
     /// SYSTEM or an administrator does not own is not used. Nothing found is deleted.
     /// </summary>
     internal static KeyAttempt<CngKey> OpenOrCreate(
-        string name, CngProvider provider, bool ours, ILogger logger, Func<string, CngProvider, bool>? isThere = null)
+        string name, CngProvider provider, bool ours, ILogger logger,
+        Func<string, CngProvider, bool>? isThere = null, bool create = true)
     {
         var exists = false;
         try
@@ -417,6 +460,8 @@ internal sealed class DeviceSigner
                 logger.LogWarning("The key '{Name}' is not one SYSTEM or an administrator made for this; leaving it", name);
                 return new KeyAttempt<CngKey>(null, Blocked: true, Untrusted: true);
             }
+
+            if (!create) return new KeyAttempt<CngKey>(null);
 
             var parameters = new CngKeyCreationParameters
             {
