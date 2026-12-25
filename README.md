@@ -194,6 +194,10 @@ The Prefs tab also lists the scheduled tasks the installer registers. Each row s
 
 `ApiKey` and `Passphrase` set this way are written in plain text to the policy key, which every user on the device can read, until the next elevated run moves them into `Secrets` (see above), and again whenever the policy is re-applied. They are in the template for organisations that accept that exposure.
 
+### Signed reports
+
+The `DeviceIdentity` setting (registry value `DeviceIdentity`, REG_SZ, under `SOFTWARE\Policies\ReportMate` or `SOFTWARE\ReportMate\Settings`) signs each report so the server can tell which computer sent it. Unset or `off`, the default, adds nothing. `key` uses a machine key the client makes for itself (`ReportMate Device Identity`, in the TPM where there is one, not exportable, usable by SYSTEM and administrators). Any other value is the common name of a certificate issuer: the client signs with the newest valid certificate from that CA in `LocalMachine\My` and sends its own key alongside, so it can fall back to it if the certificate goes away. With Intune that name is `Microsoft Intune MDM Device CA`. A run that cannot use either key sends the report unsigned. Which value to use, and the server settings, are in the API's `wiki/Device-Credentials.md`.
+
 ### Enterprise Deployment with CSP/OMA-URI
 
 MDM sets registry values under `HKLM\SOFTWARE\Policies\ReportMate`; installers and local administrators use `HKLM\SOFTWARE\ReportMate\Settings`.
