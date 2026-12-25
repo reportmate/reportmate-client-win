@@ -30,13 +30,13 @@ Clean build with signing forced on:
 .\build.ps1 -Clean -Version "2026.09.03.1430" -Sign
 ```
 
-**📋 Prerequisites:**
+**Prerequisites:**
 - PowerShell 7+ ([Download](https://github.com/PowerShell/PowerShell/releases)) — the script refuses to run on Windows PowerShell 5.1
 - .NET 10 SDK ([Download](https://dotnet.microsoft.com/download))
 - `cimipkg` for MSI and NUPKG creation — downloaded automatically by `build.ps1` if it is not on `PATH`, in the repo root or in `release/`
 - NuGet CLI (`nuget`) on `PATH` — `cimipkg` calls it to pack the NUPKG
 
-**📦 Output:** Three deployment packages in `release/`
+**Output:** Three deployment packages in `release/`
 - `ReportMate-{version}.msi` - Enterprise MSI installer (primary artifact)
 - `ReportMate-{version}.nupkg` - Chocolatey/Cimian package
 - `ReportMate-{version}.zip` - Manual installation archive
@@ -71,7 +71,7 @@ reportmate-client-win/
 │       ├── cimian-postflight.ps1
 │       ├── install-tasks.ps1
 │       └── uninstall-tasks.ps1
-├── build.ps1              # 🚀 Unified build script (PowerShell 7)
+├── build.ps1              # Unified build script (PowerShell 7)
 ├── BUILD.md               # Detailed build documentation
 ├── .publish/              # .NET publish output (generated)
 ├── release/               # Generated packages (generated)
@@ -119,7 +119,7 @@ The installer registers four collection tasks that run as SYSTEM, plus `ReportMa
 | `ReportMate Hourly Collection` | Every hour | `security`, `network`, `management`, `identity`, `hardware` (quick storage) |
 | `ReportMate 4-Hourly Collection` | Every 4 hours | `applications`, `inventory`, `system`, `peripherals` |
 | `ReportMate Daily Collection` | Daily from 09:00 | `hardware` (deep storage) |
-| `ReportMate All Modules Collection` | Daily from 04:00 | Full collection (quick storage) |
+| `ReportMate All Modules Collection` | Daily from 04:00 | Full collection (quick storage); a NUPKG install registers it without `installs` |
 
 Each collection task has a random delay. Schedules come from `build/resources/module-schedules.json`. Right after install, the MSI also sends a `--hello` and then a forced full collection.
 
@@ -269,7 +269,7 @@ msiexec /i ReportMate-{version}.msi /quiet /l*v "%TEMP%\reportmate-install.log"
 - **Configuration Management**: Multi-source configuration with Windows Registry and ADMX policy support
 - **Error Handling**: Robust retry logic and comprehensive logging
 - **Performance Optimization**: Efficient data collection with caching
-- **Application Usage Analytics**: Tracks launch counts and session durations from an in-session companion process
+- **Application Usage Analytics**: Tracks launch counts and session durations from process start and stop events, and foreground and active time from an in-session companion process
 
 ### Security Features
 
