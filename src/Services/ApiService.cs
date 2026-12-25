@@ -53,6 +53,12 @@ public class ApiService : IApiService
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly string? _cacheDirectory;
 
+    private DeviceSigner? _signer;
+    private bool _signerCreated;
+
+    /// <summary>How reports are signed; tests supply their own keys.</summary>
+    internal Func<DeviceSigner?>? SignerFactory { get; init; }
+
     public ApiService(HttpClient httpClient, ILogger<ApiService> logger, IConfiguration configuration)
         : this(httpClient, logger, configuration, @"C:\ProgramData\ManagedReports\logs")
     {
@@ -504,7 +510,82 @@ public class ApiService : IApiService
         AddIdentityHeader(request, "X-Platform", platform);
         AddIdentityHeader(request, "X-Client-Version", clientVersion);
         AddIdentityHeader(request, "Idempotency-Key", idempotencyKey);
-        return await _httpClient.SendAsync(request);
+        await SignAsync(request, content);
+        var response = await _httpClient.SendAsync(request);
+        // A replaced key is said until the server answers that it kept it. Success
+        // alone is not that: a proxy or a sign-in page answers 200 too, and so does
+        // a server with signing switched off.
+        if (response.IsSuccessStatusCode
+            && request.Headers.TryGetValues(DeviceSigner.ProblemHeader, out var said)
+            && said.Contains(DeviceSigner.ReplacedKey)
+            && response.Headers.TryGetValues(DeviceSigner.RecordedHeader, out var recorded)
+            && recorded.Contains(DeviceSigner.ReplacedKey)
+            && IsFromApi(await response.Content.ReadAsStringAsync()))
+        {
+            _signer?.ReplacementReported();
+        }
+        return response;
+    }
+
+    /// <summary>Whether a successful answer is recognisably the API's own.</summary>
+    internal static bool IsFromApi(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object
+                && ((root.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.True)
+                    || (root.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String
+                        && status.GetString() == "duplicate"));
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Sign the body exactly as it goes on the wire, for the serial number in the request.
+    /// Signing never costs a check-in: on any failure the report goes unsigned.
+    /// </summary>
+    private async Task SignAsync(HttpRequestMessage request, HttpContent content)
+    {
+        try
+        {
+            if (!_signerCreated)
+            {
+                _signerCreated = true;
+                _signer = SignerFactory is not null
+                    ? SignerFactory()
+                    : DeviceSigner.Create(_configuration["ReportMate:DeviceIdentity"], _logger);
+            }
+            if (_signer is null)
+            {
+                if (DeviceSigner.IsOn(_configuration["ReportMate:DeviceIdentity"]))
+                    request.Headers.TryAddWithoutValidation(DeviceSigner.ProblemHeader, DeviceSigner.NoKey);
+                return;
+            }
+            if (!request.Headers.TryGetValues("X-Device-Serial", out var serial)
+                || (_httpClient.BaseAddress ?? request.RequestUri) is not { IsAbsoluteUri: true } server)
+            {
+                return;
+            }
+
+            var headers = _signer.Headers(
+                await content.ReadAsByteArrayAsync(),
+                serial.First(),
+                server.IdnHost,
+                string.Join(",", content.Headers.ContentEncoding),
+                request.Headers.TryGetValues("Idempotency-Key", out var keys) ? keys.First() : string.Empty);
+            foreach (var (name, value) in headers)
+                request.Headers.TryAddWithoutValidation(name, value);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The report could not be signed and is sent unsigned");
+            request.Headers.TryAddWithoutValidation(DeviceSigner.ProblemHeader, DeviceSigner.SigningFailed);
+        }
     }
 
     /// <summary>
