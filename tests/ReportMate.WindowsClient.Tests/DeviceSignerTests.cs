@@ -386,21 +386,33 @@ public class DeviceSignerTests
     {
         public List<(Dictionary<string, string> Headers, byte[] Body)> Sent { get; } = new();
 
+        /// <summary>What a success says, and whether it says the label was kept.</summary>
+        public string Answer { get; init; } = "{\"success\": true}";
+        public bool Records { get; init; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Sent.Add((request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value)),
                 await request.Content!.ReadAsByteArrayAsync(cancellationToken)));
-            return new HttpResponseMessage(Sent.Count == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK)
+            var response = new HttpResponseMessage(Sent.Count == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK)
             {
-                Content = new StringContent("{}")
+                Content = new StringContent(Answer)
             };
+            if (Records) response.Headers.Add("X-Device-Problem-Recorded", "untrusted_key_replaced");
+            return response;
         }
     }
 
     [Theory]
-    [InlineData(1, false)]
-    [InlineData(2, true)]
-    public async Task AReplacedKeyIsSaidUntilAReportSayingSoIsAccepted(int attempts, bool accepted)
+    [InlineData(1, "{\"success\": true}", true, false)]                 // refused: 503
+    [InlineData(2, "<html>Sign in to the network</html>", false, false)] // some other 200
+    [InlineData(2, "{}", false, false)]
+    [InlineData(2, "<html>Sign in</html>", true, false)]
+    [InlineData(2, "{\"success\": true}", false, false)]                // the API, not saying it kept it
+    [InlineData(2, "{\"success\": false}", true, false)]
+    [InlineData(2, "{\"success\": true}", true, true)]
+    [InlineData(2, "{\"status\": \"duplicate\"}", true, true)]
+    public async Task AReplacedKeyIsSaidUntilTheServerSaysItKeptIt(int attempts, string answer, bool records, bool cleared)
     {
         var logs = Path.Combine(Path.GetTempPath(), "rm-signed-" + Guid.NewGuid().ToString("N"));
         try
@@ -408,7 +420,7 @@ public class DeviceSignerTests
             var (own, _) = TestKey();
             var marked = new Marked { Value = true };
             // Answers 503 first and 200 after.
-            var handler = new CapturingHandler();
+            var handler = new CapturingHandler { Answer = answer, Records = records };
             var configuration = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?>
                 {
@@ -421,13 +433,13 @@ public class DeviceSignerTests
                 SignerFactory = () => Create("key", null, own, marked)
             };
 
-            Assert.Equal(accepted, await api.SendUnifiedPayloadAsync(new UnifiedDevicePayload
+            Assert.Equal(attempts > 1, await api.SendUnifiedPayloadAsync(new UnifiedDevicePayload
             {
                 Metadata = new EventMetadata { DeviceId = "TEST-DEVICE", SerialNumber = "test-serial" }
             }));
 
             Assert.All(handler.Sent, sent => Assert.Equal("untrusted_key_replaced", sent.Headers["X-Device-Problem"]));
-            Assert.Equal(!accepted, marked.Value);
+            Assert.Equal(!cleared, marked.Value);
         }
         finally
         {

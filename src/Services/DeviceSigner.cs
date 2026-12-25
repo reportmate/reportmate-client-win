@@ -51,6 +51,8 @@ internal sealed class DeviceSigner
 
     /// <summary>A label sent when signing did not go as set up, so the server can show it.</summary>
     public const string ProblemHeader = "X-Device-Problem";
+    /// <summary>The server's answer that it kept the label it was sent.</summary>
+    public const string RecordedHeader = "X-Device-Problem-Recorded";
     public const string NoKey = "no_key";
     public const string SigningFailed = "signing_failed";
     public const string ReplacedKey = "untrusted_key_replaced";

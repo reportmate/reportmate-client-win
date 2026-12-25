@@ -512,14 +512,37 @@ public class ApiService : IApiService
         AddIdentityHeader(request, "Idempotency-Key", idempotencyKey);
         await SignAsync(request, content);
         var response = await _httpClient.SendAsync(request);
-        // A replaced key is said until a report that said it is accepted.
+        // A replaced key is said until the server answers that it kept it. Success
+        // alone is not that: a proxy or a sign-in page answers 200 too, and so does
+        // a server with signing switched off.
         if (response.IsSuccessStatusCode
             && request.Headers.TryGetValues(DeviceSigner.ProblemHeader, out var said)
-            && said.Contains(DeviceSigner.ReplacedKey))
+            && said.Contains(DeviceSigner.ReplacedKey)
+            && response.Headers.TryGetValues(DeviceSigner.RecordedHeader, out var recorded)
+            && recorded.Contains(DeviceSigner.ReplacedKey)
+            && IsFromApi(await response.Content.ReadAsStringAsync()))
         {
             _signer?.ReplacementReported();
         }
         return response;
+    }
+
+    /// <summary>Whether a successful answer is recognisably the API's own.</summary>
+    internal static bool IsFromApi(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object
+                && ((root.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.True)
+                    || (root.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String
+                        && status.GetString() == "duplicate"));
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
