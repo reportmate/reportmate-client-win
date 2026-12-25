@@ -2124,7 +2124,7 @@ namespace ReportMate.WindowsClient.Services.Modules
             }
         }
 
-        private List<Dictionary<string, object>> ReadCimianItemsReport(string filePath)
+        internal List<Dictionary<string, object>> ReadCimianItemsReport(string filePath)
         {
             var items = new List<Dictionary<string, object>>();
             
@@ -2165,13 +2165,21 @@ namespace ReportMate.WindowsClient.Services.Modules
                         continue;
                     }
 
-                    var item = new Dictionary<string, object>();
-                    foreach (var property in itemElement.EnumerateObject())
+                    try
                     {
-                        item[property.Name] = JsonValue(property.Value);
-                    }
+                        var item = new Dictionary<string, object>();
+                        foreach (var property in itemElement.EnumerateObject())
+                        {
+                            item[property.Name] = JsonValue(property.Value);
+                        }
 
-                    items.Add(item);
+                        items.Add(item);
+                    }
+                    catch (Exception ex)
+                    {
+                        // One unreadable item must not discard the whole report.
+                        _logger.LogWarning(ex, "Skipping unreadable Cimian item in {FilePath}", filePath);
+                    }
                 }
             }
             catch (Exception ex)
@@ -2320,7 +2328,7 @@ namespace ReportMate.WindowsClient.Services.Modules
             return events;
         }
 
-        private void ProcessManagedItemsFromReport(List<Dictionary<string, object>> items, InstallsData data)
+        internal void ProcessManagedItemsFromReport(List<Dictionary<string, object>> items, InstallsData data)
         {
             try
             {
@@ -2433,8 +2441,8 @@ namespace ReportMate.WindowsClient.Services.Modules
                     else
                     {
                         // Fall back to Cimian status if version comparison isn't possible
-                        determinedStatus = string.IsNullOrEmpty(cimianStatus) ? 
-                            (originalCimianStatus ?? "Unknown") : cimianStatus;
+                        determinedStatus = string.IsNullOrEmpty(originalCimianStatus) ?
+                            cimianStatus : originalCimianStatus;
                         _logger.LogInformation("STATUS DETERMINATION - Item {ItemId}: No version comparison possible, using fallback status: '{Status}'", 
                             GetDictValue(item, "id"), determinedStatus);
                     }
@@ -2504,7 +2512,10 @@ namespace ReportMate.WindowsClient.Services.Modules
                         InstallMethod = GetDictValue(item, "install_method"),
                         Type = GetDictValue(item, "type"),
                         LastError = GetDictValue(item, "last_error") ?? string.Empty, // Error messages for failed installs
-                        LastWarning = GetDictValue(item, "last_warning") ?? string.Empty // Warning messages for install loops
+                        LastWarning = GetDictValue(item, "last_warning") ?? string.Empty, // Warning messages for install loops
+                        StatusReason = NullIfEmpty(GetDictValue(item, "status_reason")),
+                        StatusReasonCode = NullIfEmpty(GetDictValue(item, "status_reason_code")),
+                        DetectionMethod = NullIfEmpty(GetDictValue(item, "detection_method"))
                     };
 
                     // Parse timestamps
@@ -2631,6 +2642,8 @@ namespace ReportMate.WindowsClient.Services.Modules
                 _logger.LogWarning(ex, "Error processing managed items from report");
             }
         }
+
+        private static string? NullIfEmpty(string value) => string.IsNullOrEmpty(value) ? null : value;
 
         private string GetDictValue(Dictionary<string, object> dict, string key)
         {
