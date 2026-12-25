@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -247,13 +248,13 @@ internal sealed class DeviceSigner
     /// </summary>
     internal static SigningKey? OwnKey(ReplacedMarker replaced, ILogger logger)
     {
-        KeyAttempt<CngKey> Attempt(string name)
+        KeyAttempt<CngKey> Attempt(string name, bool ours)
         {
-            var tpm = OpenOrCreate(name, new CngProvider(PlatformProvider), logger);
+            var tpm = OpenOrCreate(name, new CngProvider(PlatformProvider), ours, logger);
             // A key that is there settles the name. A software key is only for when the
             // TPM holds none and will not make one.
             if (tpm.Key is not null || tpm.Untrusted || tpm.Unreadable) return tpm;
-            var software = OpenOrCreate(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, logger);
+            var software = OpenOrCreate(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, ours, logger);
             return software.Key is null && !software.Unreadable
                 ? software with { Blocked = tpm.Blocked || software.Blocked }
                 : software;
@@ -264,21 +265,29 @@ internal sealed class DeviceSigner
     }
 
     /// <summary>
-    /// The key under the usual name, or under the name used last time. When that name
-    /// cannot be used, one nobody could have guessed is taken instead and written where
-    /// only an administrator can change it. What is under the old name is left there. A
-    /// key that only could not be read is kept, and there is no key this time.
+    /// The key under the usual name, or under the name used last time. The name of a key
+    /// that was had is written where only an administrator can change it, and that record
+    /// is what says a later error on the name is a fault in the client's own key. When a
+    /// name cannot be used, one nobody could have guessed is taken instead. What is under
+    /// the old name is left there. A recorded key that only could not be read is kept,
+    /// and there is no key this time.
     /// </summary>
     internal static T? Choose<T>(
-        Func<string, KeyAttempt<T>> attempt, string? recorded, Func<string, bool> record, Action<T> discard,
+        Func<string, bool, KeyAttempt<T>> attempt, string? recorded, Func<string, bool> record, Action<T> discard,
         Func<bool> markReplaced)
         where T : class
     {
-        var first = attempt(recorded is not null && recorded.StartsWith(KeyName, StringComparison.Ordinal) ? recorded : KeyName);
-        if (!first.Blocked) return first.Key;
+        var usual = recorded is not null && recorded.StartsWith(KeyName, StringComparison.Ordinal) ? recorded : KeyName;
+        var first = attempt(usual, usual == recorded);
+        if (!first.Blocked)
+        {
+            // A record that fails to be written is tried again on the next run.
+            if (first.Key is not null && usual != recorded) record(usual);
+            return first.Key;
+        }
 
         var fresh = KeyName + " " + Guid.NewGuid().ToString("N");
-        var second = attempt(fresh);
+        var second = attempt(fresh, false);
         if (second.Key is null) return null;
         // Marked before the name changes, so a change is never one the server misses.
         if (markReplaced() && record(fresh)) return second.Key;
@@ -351,7 +360,7 @@ internal sealed class DeviceSigner
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
         {
-            logger.LogWarning("The new key name could not be recorded: {Error}", ex.Message);
+            logger.LogWarning("The key name could not be recorded: {Error}", ex.Message);
             return false;
         }
     }
@@ -379,14 +388,29 @@ internal sealed class DeviceSigner
     /// Another user can create a machine key under the client's name first, so a key that
     /// SYSTEM or an administrator does not own is not used. Nothing found is deleted.
     /// </summary>
-    internal static KeyAttempt<CngKey> OpenOrCreate(string name, CngProvider provider, ILogger logger)
+    internal static KeyAttempt<CngKey> OpenOrCreate(
+        string name, CngProvider provider, bool ours, ILogger logger, Func<string, CngProvider, bool>? isThere = null)
     {
         var exists = false;
         try
         {
-            if (CngKey.Exists(name, provider, CngKeyOpenOptions.MachineKey))
+            try
+            {
+                exists = isThere?.Invoke(name, provider)
+                    ?? CngKey.Exists(name, provider, CngKeyOpenOptions.MachineKey);
+            }
+            catch (CryptographicException ex) when (!MayExist(ex.HResult, provider.Provider == PlatformProvider && NoTpm()))
+            {
+                logger.LogDebug("{Provider} holds no key '{Name}': {Error}", provider.Provider, name, ex.Message);
+            }
+            catch (CryptographicException)
             {
                 exists = true;
+                throw;
+            }
+
+            if (exists)
+            {
                 var existing = CngKey.Open(name, provider, CngKeyOpenOptions.MachineKey);
                 if (TrustedOwner(Descriptor(existing).Owner) && existing.AlgorithmGroup == CngAlgorithmGroup.ECDsa)
                     return new KeyAttempt<CngKey>(existing);
@@ -414,23 +438,62 @@ internal sealed class DeviceSigner
         catch (CryptographicException ex)
         {
             logger.LogWarning("No machine key '{Name}' from {Provider}: {Error}", name, provider.Provider, ex.Message);
-            return Failed<CngKey>(exists, ex.HResult);
+            return Failed<CngKey>(exists, ours, ex.HResult);
         }
     }
 
     /// <summary>
-    /// What an error means. Being refused means somebody else holds the name, and bad data
-    /// means what is there is not a key. Any other error on a key that exists is a read
-    /// error: it may be the client's own, so the name is not given up.
+    /// What an error means. On a key that may exist under a name the client has recorded,
+    /// it is a read error on the client's own key, so the name is kept. Under a name with
+    /// no record the key may be one somebody planted, so the name is given up: otherwise
+    /// an unreadable key under the usual name would stop the signing for good. With no
+    /// key there, only being refused gives the name up.
     /// </summary>
-    internal static KeyAttempt<T> Failed<T>(bool exists, int error) where T : class
+    internal static KeyAttempt<T> Failed<T>(bool exists, bool ours, int error) where T : class
     {
-        // NTE_EXISTS, NTE_PERM, access denied; NTE_BAD_KEY, NTE_BAD_DATA.
-        var refused = error is unchecked((int)0x8009000F) or unchecked((int)0x80090010) or unchecked((int)0x80070005);
-        var invalid = error is unchecked((int)0x80090003) or unchecked((int)0x80090005);
-        if (!exists) return new KeyAttempt<T>(null, Blocked: refused);
-        return refused || invalid
-            ? new KeyAttempt<T>(null, Blocked: true, Untrusted: true)
-            : new KeyAttempt<T>(null, Unreadable: true);
+        if (!exists)
+        {
+            // NTE_EXISTS, NTE_PERM, access denied.
+            var refused = error is unchecked((int)0x8009000F) or unchecked((int)0x80090010) or unchecked((int)0x80070005);
+            return new KeyAttempt<T>(null, Blocked: refused);
+        }
+        return ours
+            ? new KeyAttempt<T>(null, Unreadable: true)
+            : new KeyAttempt<T>(null, Blocked: true, Untrusted: true);
+    }
+
+    /// <summary>
+    /// Whether a key may be there when asking threw. Only an error that says there is no
+    /// such key, or no provider to hold one, means it is not: taking a passing TPM fault
+    /// for that would make a software key in place of the TPM's.
+    /// </summary>
+    internal static bool MayExist(int error, bool noTpm) => !noTpm && unchecked((uint)error) is not (
+        0x80090016 or 0x8009000D or 0x80090011 or 0x80070002 // no such key
+        or 0x80090017 or 0x8009001D or 0x8009001E or 0x80090029 or 0x8028400F); // no such provider, or no TPM
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TpmDeviceInfo
+    {
+        public uint StructVersion, TpmVersion, InterfaceType, ImplementationRevision;
+    }
+
+    [DllImport("tbs.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern uint Tbsi_GetDeviceInfo(uint size, out TpmDeviceInfo info);
+
+    /// <summary>
+    /// True only when Windows says there is no TPM. The TPM's key provider answers such a
+    /// computer with the same "not ready" error a TPM gives in passing.
+    /// </summary>
+    internal static bool NoTpm()
+    {
+        try
+        {
+            return Tbsi_GetDeviceInfo(16, out _) == 0x8028400F; // TBS_E_TPM_NOT_FOUND
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
     }
 }

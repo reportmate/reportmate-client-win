@@ -97,19 +97,19 @@ public class DeviceSignerTests
         string? written = null;
 
         var key = DeviceSigner.Choose<string>(
-            name =>
+            (name, _) =>
             {
                 asked.Add(name);
                 return blocked && asked.Count == 1 ? new KeyAttempt<string>(null, Blocked: true) : new KeyAttempt<string>(name);
             },
-            null, name => { Assert.True(marked, "marked first"); written = name; return canRecord; }, _ => discarded++,
+            null, name => { Assert.True(marked || !blocked, "marked first"); written = name; return canRecord; }, _ => discarded++,
             () => marked = canMark);
 
         if (!blocked)
         {
             Assert.Equal("ReportMate Device Identity", key);
             Assert.False(marked);
-            Assert.Null(written);
+            Assert.Equal(key, written);
             return;
         }
         Assert.NotEqual(asked[0], asked[1]);
@@ -123,28 +123,73 @@ public class DeviceSignerTests
     {
         var asked = 0;
         Assert.Null(DeviceSigner.Choose<string>(
-            _ => { asked++; return new KeyAttempt<string>(null, Unreadable: true); },
+            (_, _) => { asked++; return new KeyAttempt<string>(null, Unreadable: true); },
             null, _ => throw new InvalidOperationException(), _ => throw new InvalidOperationException(),
             () => throw new InvalidOperationException()));
         Assert.Equal(1, asked);
     }
 
     [Theory]
-    [InlineData(true, 0x80090030u, false, false, true)] // the TPM is not ready
-    [InlineData(true, 0x80090016u, false, false, true)] // the key set cannot be opened
-    [InlineData(true, 0x80070005u, true, true, false)]  // access denied
-    [InlineData(true, 0x80090005u, true, true, false)]  // bad data
-    [InlineData(false, 0x80090010u, true, false, false)] // may not create here
-    [InlineData(false, 0x80090030u, false, false, false)]
-    public void AnErrorIsToldApart(bool exists, uint error, bool blocked, bool untrusted, bool unreadable) =>
+    [InlineData(true, true, 0x80090030u, false, false, true)]   // ours, and the TPM is not ready
+    [InlineData(true, true, 0x80070005u, false, false, true)]   // ours, and access is denied
+    [InlineData(true, true, 0x80090005u, false, false, true)]   // ours, and bad data
+    [InlineData(true, false, 0x80090030u, true, true, false)]   // no record: a plant, for all we know
+    [InlineData(true, false, 0x80070005u, true, true, false)]
+    [InlineData(false, false, 0x80090010u, true, false, false)] // may not create here
+    [InlineData(false, false, 0x80090030u, false, false, false)]
+    [InlineData(false, true, 0x80090030u, false, false, false)]
+    public void AnErrorIsToldApart(bool exists, bool ours, uint error, bool blocked, bool untrusted, bool unreadable) =>
         Assert.Equal(new KeyAttempt<string>(null, blocked, untrusted, unreadable),
-            DeviceSigner.Failed<string>(exists, unchecked((int)error)));
+            DeviceSigner.Failed<string>(exists, ours, unchecked((int)error)));
+
+    [Theory]
+    [InlineData(0x80090030u, false, true)]  // the TPM is not ready
+    [InlineData(0x80070005u, false, true)]  // access denied
+    [InlineData(0x80280013u, false, true)]  // a TPM error
+    [InlineData(0x80090016u, false, false)] // no such key
+    [InlineData(0x80090011u, false, false)]
+    [InlineData(0x80090017u, false, false)] // no such provider
+    [InlineData(0x8028400Fu, false, false)] // no TPM
+    [InlineData(0x80090030u, true, false)]  // not ready, because there is none
+    public void OnlyAnErrorThatRulesAKeyOutMeansThereIsNone(uint error, bool noTpm, bool may) =>
+        Assert.Equal(may, DeviceSigner.MayExist(unchecked((int)error), noTpm));
+
+    /// <summary>The answer depends on the computer; what is checked is that the call works.</summary>
+    [Fact]
+    public void WindowsCanBeAskedWhetherThereIsATpm() => _ = DeviceSigner.NoTpm();
 
     [Fact]
     public void TheRecordedNameIsUsedAgainAndAnythingElseIsNot()
     {
-        foreach (var (recorded, used) in new[] { ("ReportMate Device Identity abc", "ReportMate Device Identity abc"), ("Another key", "ReportMate Device Identity") })
-            Assert.Equal(used, DeviceSigner.Choose<string>(name => new KeyAttempt<string>(name), recorded, _ => false, _ => { }, () => false));
+        const string usual = "ReportMate Device Identity";
+        foreach (var (recorded, used, ours) in new[] { (usual + " abc", usual + " abc", true), ("Another key", usual, false), (usual, usual, true), (null, usual, false) })
+        {
+            string? written = null;
+            Assert.Equal(used, DeviceSigner.Choose<string>(
+                (name, known) => { Assert.Equal(ours, known); return new KeyAttempt<string>(name); },
+                recorded, name => { written = name; return false; }, _ => { }, () => false));
+            // A name already on record is not written again.
+            Assert.Equal(ours ? null : used, written);
+        }
+    }
+
+    /// <summary>
+    /// The asking is faked: an elevated session reads past a key file's permissions, so
+    /// a real key cannot be made unreadable to the test.
+    /// </summary>
+    [Theory]
+    [InlineData(0x80090030u)] // not ready
+    [InlineData(0x80070005u)] // access denied
+    public void AnErrorAskingForTheKeyNeverMakesOne(uint error)
+    {
+        var provider = CngProvider.MicrosoftSoftwareKeyStorageProvider;
+        var name = "ReportMate Test " + Guid.NewGuid().ToString("N");
+        KeyAttempt<CngKey> Attempt(bool ours) => DeviceSigner.OpenOrCreate(name, provider, ours, NullLogger.Instance,
+            (_, _) => throw new CryptographicException(unchecked((int)error)));
+
+        Assert.Equal(new KeyAttempt<CngKey>(null, Blocked: true, Untrusted: true), Attempt(false));
+        Assert.Equal(new KeyAttempt<CngKey>(null, Unreadable: true), Attempt(true));
+        Assert.False(CngKey.Exists(name, provider, CngKeyOpenOptions.MachineKey));
     }
 
     /// <summary>Needs to run elevated, as the service does; otherwise there is nothing to check.</summary>
@@ -167,7 +212,7 @@ public class DeviceSignerTests
             Assert.False(DeviceSigner.TrustedOwner(DeviceSigner.Descriptor(planted).Owner));
             var before = DeviceSigner.FromKey(planted, NullLogger.Instance).Value;
 
-            var attempt = DeviceSigner.OpenOrCreate(name, provider, NullLogger.Instance);
+            var attempt = DeviceSigner.OpenOrCreate(name, provider, false, NullLogger.Instance);
 
             Assert.Null(attempt.Key);
             Assert.True(attempt.Untrusted && attempt.Blocked);
