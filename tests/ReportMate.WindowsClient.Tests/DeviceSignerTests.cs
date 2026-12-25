@@ -76,6 +76,85 @@ public class DeviceSignerTests
     }
 
     [Theory]
+    [InlineData(false, true, "ReportMate Device Identity")]
+    [InlineData(true, true, null)]
+    [InlineData(true, false, null)]
+    public void ABlockedNameGivesWayToOneThatIsRecorded(bool blocked, bool canRecord, string? expected)
+    {
+        var asked = new System.Collections.Generic.List<string>();
+        var discarded = 0;
+        string? written = null;
+
+        var (key, replaced) = DeviceSigner.Choose<string>(
+            name =>
+            {
+                asked.Add(name);
+                return blocked && asked.Count == 1 ? new KeyAttempt<string>(null, Blocked: true) : new KeyAttempt<string>(name);
+            },
+            null, name => { written = name; return canRecord; }, _ => discarded++);
+
+        if (!blocked) { Assert.Equal(expected, key); Assert.False(replaced); Assert.Null(written); return; }
+        Assert.NotEqual(asked[0], asked[1]);
+        Assert.Equal(asked[1], written);
+        Assert.Equal(canRecord ? asked[1] : null, key);
+        Assert.Equal(canRecord, replaced);
+        Assert.Equal(canRecord ? 0 : 1, discarded);
+    }
+
+    [Fact]
+    public void TheRecordedNameIsUsedAgainAndAnythingElseIsNot()
+    {
+        foreach (var (recorded, used) in new[] { ("ReportMate Device Identity abc", "ReportMate Device Identity abc"), ("Another key", "ReportMate Device Identity") })
+            Assert.Equal(used, DeviceSigner.Choose<string>(name => new KeyAttempt<string>(name), recorded, _ => false, _ => { }).Key);
+    }
+
+    /// <summary>Needs to run elevated, as the service does; otherwise there is nothing to check.</summary>
+    [Fact]
+    public void AKeyAnotherUserOwnsIsDeletedAndMadeAgain()
+    {
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        if (!new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
+            return;
+        var provider = CngProvider.MicrosoftSoftwareKeyStorageProvider;
+        var name = "ReportMate Test " + Guid.NewGuid().ToString("N");
+        using var planted = CngKey.Create(CngAlgorithm.ECDsaP256, name,
+            new CngKeyCreationParameters { Provider = provider, KeyCreationOptions = CngKeyCreationOptions.MachineKey });
+        try
+        {
+            var owner = new System.Security.AccessControl.RawSecurityDescriptor($"O:{identity.User!.Value}");
+            var descriptor = new byte[owner.BinaryLength];
+            owner.GetBinaryForm(descriptor, 0);
+            planted.SetProperty(new CngProperty("Security Descr", descriptor, (CngPropertyOptions)1));
+            Assert.False(DeviceSigner.TrustedOwner(DeviceSigner.Descriptor(planted).Owner));
+            var before = DeviceSigner.FromKey(planted, NullLogger.Instance).Value;
+
+            var attempt = DeviceSigner.OpenOrCreate(name, provider, NullLogger.Instance);
+
+            Assert.True(attempt.Replaced);
+            Assert.True(DeviceSigner.TrustedOwner(DeviceSigner.Descriptor(attempt.Key!).Owner));
+            Assert.NotEqual(before, DeviceSigner.FromKey(attempt.Key!, NullLogger.Instance).Value);
+        }
+        finally
+        {
+            if (CngKey.Exists(name, provider, CngKeyOpenOptions.MachineKey))
+                CngKey.Open(name, provider, CngKeyOpenOptions.MachineKey).Delete();
+        }
+    }
+
+    [Fact]
+    public void AReportThatCannotBeSignedSaysSo()
+    {
+        var (own, _) = TestKey();
+        var mute = Create("key", null, own with { Sign = _ => null })!;
+        Assert.Equal("signing_failed", Assert.Single(mute.Headers([], "A", "s")).Value);
+
+        var replaced = Create("key", null, own with { ReplacedUntrusted = true })!;
+        Assert.Equal("untrusted_key_replaced", replaced.Headers([], "A", "s")["X-Device-Problem"]);
+        Assert.False(DeviceSigner.IsOn(" off "));
+        Assert.True(DeviceSigner.IsOn("key"));
+    }
+
+    [Theory]
     [InlineData("S-1-5-18", true)]
     [InlineData("S-1-5-32-544", true)]
     [InlineData("S-1-5-32-545", false)]

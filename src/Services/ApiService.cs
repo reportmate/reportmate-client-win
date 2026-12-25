@@ -529,8 +529,13 @@ public class ApiService : IApiService
                     ? SignerFactory()
                     : DeviceSigner.Create(_configuration["ReportMate:DeviceIdentity"], _logger);
             }
-            if (_signer is null
-                || !request.Headers.TryGetValues("X-Device-Serial", out var serial)
+            if (_signer is null)
+            {
+                if (DeviceSigner.IsOn(_configuration["ReportMate:DeviceIdentity"]))
+                    request.Headers.TryAddWithoutValidation(DeviceSigner.ProblemHeader, DeviceSigner.NoKey);
+                return;
+            }
+            if (!request.Headers.TryGetValues("X-Device-Serial", out var serial)
                 || (_httpClient.BaseAddress ?? request.RequestUri) is not { IsAbsoluteUri: true } server)
             {
                 return;
@@ -548,6 +553,7 @@ public class ApiService : IApiService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "The report could not be signed and is sent unsigned");
+            request.Headers.TryAddWithoutValidation(DeviceSigner.ProblemHeader, DeviceSigner.SigningFailed);
         }
     }
 
