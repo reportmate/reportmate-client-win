@@ -30,8 +30,15 @@ public class DeviceSignerTests
             text => key.SignData(text, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence)), verifier);
     }
 
-    private static DeviceSigner? Create(string? setting, SigningKey? certificate, SigningKey? own) =>
-        DeviceSigner.Create(setting, NullLogger.Instance, (_, _) => certificate, _ => own);
+    /// <summary>The marker held in memory, so no test touches the computer's own.</summary>
+    private sealed class Marked
+    {
+        public bool Value;
+        public ReplacedMarker Marker => new(() => Value, () => Value = true, () => Value = false);
+    }
+
+    private static DeviceSigner? Create(string? setting, SigningKey? certificate, SigningKey? own, Marked? marked = null) =>
+        DeviceSigner.Create(setting, NullLogger.Instance, (_, _) => certificate, _ => own, (marked ?? new Marked()).Marker);
 
     private static bool Verifies(ECDsa key, byte[] text, string signature) =>
         key.VerifyData(text, Convert.FromBase64String(signature), HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
@@ -42,14 +49,16 @@ public class DeviceSignerTests
     {
         var text = DeviceSigner.SignedText(Encoding.UTF8.GetBytes("report"), " abc123 ", "1790000000",
             "00112233445566778899aabbccddeeff", "Reports.Example.org",
-            Encoding.UTF8.GetBytes("primary"), Encoding.UTF8.GetBytes("backup"), "GZIP", "key-1");
+            Encoding.UTF8.GetBytes("primary"), Encoding.UTF8.GetBytes("backup"), "GZIP", "key-1",
+            "untrusted_key_replaced");
 
         Assert.Equal(
-            "ReportMate-Signature-v2\nPOST\n/api/v1/events\n" +
+            "ReportMate-Signature-v3\nPOST\n/api/v1/events\n" +
             "845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917\ngzip\nkey-1\n" +
             "ABC123\n1790000000\n00112233445566778899aabbccddeeff\nreports.example.org\n" +
             "986a1b7135f4986150aa5fa0028feeaa66cdaf3ed6a00a355dd86e042f7fb494\n" +
-            "54d00d867758cef816bc4685f58e327b949712b07ebd17c3485f3ffc9e9f5133",
+            "54d00d867758cef816bc4685f58e327b949712b07ebd17c3485f3ffc9e9f5133\n" +
+            "untrusted_key_replaced",
             Encoding.UTF8.GetString(text));
 
         var alone = Encoding.UTF8.GetString(DeviceSigner.SignedText([], "A", "1", "n", "s", []));
@@ -76,41 +85,71 @@ public class DeviceSignerTests
     }
 
     [Theory]
-    [InlineData(false, true, "ReportMate Device Identity")]
-    [InlineData(true, true, null)]
-    [InlineData(true, false, null)]
-    public void ABlockedNameGivesWayToOneThatIsRecorded(bool blocked, bool canRecord, string? expected)
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public void ABlockedNameGivesWayToOneThatIsMarkedAndRecorded(bool blocked, bool canRecord, bool canMark)
     {
-        var asked = new System.Collections.Generic.List<string>();
+        var asked = new List<string>();
         var discarded = 0;
+        var marked = false;
         string? written = null;
 
-        var (key, replaced) = DeviceSigner.Choose<string>(
+        var key = DeviceSigner.Choose<string>(
             name =>
             {
                 asked.Add(name);
                 return blocked && asked.Count == 1 ? new KeyAttempt<string>(null, Blocked: true) : new KeyAttempt<string>(name);
             },
-            null, name => { written = name; return canRecord; }, _ => discarded++);
+            null, name => { Assert.True(marked, "marked first"); written = name; return canRecord; }, _ => discarded++,
+            () => marked = canMark);
 
-        if (!blocked) { Assert.Equal(expected, key); Assert.False(replaced); Assert.Null(written); return; }
+        if (!blocked)
+        {
+            Assert.Equal("ReportMate Device Identity", key);
+            Assert.False(marked);
+            Assert.Null(written);
+            return;
+        }
         Assert.NotEqual(asked[0], asked[1]);
-        Assert.Equal(asked[1], written);
-        Assert.Equal(canRecord ? asked[1] : null, key);
-        Assert.Equal(canRecord, replaced);
-        Assert.Equal(canRecord ? 0 : 1, discarded);
+        Assert.Equal(canMark ? asked[1] : null, written);
+        Assert.Equal(canRecord && canMark ? asked[1] : null, key);
+        Assert.Equal(canRecord && canMark ? 0 : 1, discarded);
     }
+
+    [Fact]
+    public void AKeyThatCannotBeReadIsKeptUnderItsName()
+    {
+        var asked = 0;
+        Assert.Null(DeviceSigner.Choose<string>(
+            _ => { asked++; return new KeyAttempt<string>(null, Unreadable: true); },
+            null, _ => throw new InvalidOperationException(), _ => throw new InvalidOperationException(),
+            () => throw new InvalidOperationException()));
+        Assert.Equal(1, asked);
+    }
+
+    [Theory]
+    [InlineData(true, 0x80090030u, false, false, true)] // the TPM is not ready
+    [InlineData(true, 0x80090016u, false, false, true)] // the key set cannot be opened
+    [InlineData(true, 0x80070005u, true, true, false)]  // access denied
+    [InlineData(true, 0x80090005u, true, true, false)]  // bad data
+    [InlineData(false, 0x80090010u, true, false, false)] // may not create here
+    [InlineData(false, 0x80090030u, false, false, false)]
+    public void AnErrorIsToldApart(bool exists, uint error, bool blocked, bool untrusted, bool unreadable) =>
+        Assert.Equal(new KeyAttempt<string>(null, blocked, untrusted, unreadable),
+            DeviceSigner.Failed<string>(exists, unchecked((int)error)));
 
     [Fact]
     public void TheRecordedNameIsUsedAgainAndAnythingElseIsNot()
     {
         foreach (var (recorded, used) in new[] { ("ReportMate Device Identity abc", "ReportMate Device Identity abc"), ("Another key", "ReportMate Device Identity") })
-            Assert.Equal(used, DeviceSigner.Choose<string>(name => new KeyAttempt<string>(name), recorded, _ => false, _ => { }).Key);
+            Assert.Equal(used, DeviceSigner.Choose<string>(name => new KeyAttempt<string>(name), recorded, _ => false, _ => { }, () => false));
     }
 
     /// <summary>Needs to run elevated, as the service does; otherwise there is nothing to check.</summary>
     [Fact]
-    public void AKeyAnotherUserOwnsIsDeletedAndMadeAgain()
+    public void AKeyAnotherUserOwnsIsNotUsedAndNotDeleted()
     {
         using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
         if (!new System.Security.Principal.WindowsPrincipal(identity).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
@@ -130,9 +169,10 @@ public class DeviceSignerTests
 
             var attempt = DeviceSigner.OpenOrCreate(name, provider, NullLogger.Instance);
 
-            Assert.True(attempt.Replaced);
-            Assert.True(DeviceSigner.TrustedOwner(DeviceSigner.Descriptor(attempt.Key!).Owner));
-            Assert.NotEqual(before, DeviceSigner.FromKey(attempt.Key!, NullLogger.Instance).Value);
+            Assert.Null(attempt.Key);
+            Assert.True(attempt.Untrusted && attempt.Blocked);
+            using var kept = CngKey.Open(name, provider, CngKeyOpenOptions.MachineKey);
+            Assert.Equal(before, DeviceSigner.FromKey(kept, NullLogger.Instance).Value);
         }
         finally
         {
@@ -148,7 +188,7 @@ public class DeviceSignerTests
         var mute = Create("key", null, own with { Sign = _ => null })!;
         Assert.Equal("signing_failed", Assert.Single(mute.Headers([], "A", "s")).Value);
 
-        var replaced = Create("key", null, own with { ReplacedUntrusted = true })!;
+        var replaced = Create("key", null, own, new Marked { Value = true })!;
         Assert.Equal("untrusted_key_replaced", replaced.Headers([], "A", "s")["X-Device-Problem"]);
         Assert.False(DeviceSigner.IsOn(" off "));
         Assert.True(DeviceSigner.IsOn("key"));
@@ -220,6 +260,44 @@ public class DeviceSignerTests
             {
                 Content = new StringContent("{}")
             };
+        }
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    public async Task AReplacedKeyIsSaidUntilAReportSayingSoIsAccepted(int attempts, bool accepted)
+    {
+        var logs = Path.Combine(Path.GetTempPath(), "rm-signed-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var (own, _) = TestKey();
+            var marked = new Marked { Value = true };
+            // Answers 503 first and 200 after.
+            var handler = new CapturingHandler();
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["ReportMate:ApiUrl"] = "https://reports.example.test",
+                    ["ReportMate:MaxRetryAttempts"] = attempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                })
+                .Build();
+            var api = new ApiService(new HttpClient(handler), NullLogger<ApiService>.Instance, configuration, logs)
+            {
+                SignerFactory = () => Create("key", null, own, marked)
+            };
+
+            Assert.Equal(accepted, await api.SendUnifiedPayloadAsync(new UnifiedDevicePayload
+            {
+                Metadata = new EventMetadata { DeviceId = "TEST-DEVICE", SerialNumber = "test-serial" }
+            }));
+
+            Assert.All(handler.Sent, sent => Assert.Equal("untrusted_key_replaced", sent.Headers["X-Device-Problem"]));
+            Assert.Equal(!accepted, marked.Value);
+        }
+        finally
+        {
+            if (Directory.Exists(logs)) Directory.Delete(logs, true);
         }
     }
 

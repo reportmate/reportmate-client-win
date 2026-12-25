@@ -511,7 +511,15 @@ public class ApiService : IApiService
         AddIdentityHeader(request, "X-Client-Version", clientVersion);
         AddIdentityHeader(request, "Idempotency-Key", idempotencyKey);
         await SignAsync(request, content);
-        return await _httpClient.SendAsync(request);
+        var response = await _httpClient.SendAsync(request);
+        // A replaced key is said until a report that said it is accepted.
+        if (response.IsSuccessStatusCode
+            && request.Headers.TryGetValues(DeviceSigner.ProblemHeader, out var said)
+            && said.Contains(DeviceSigner.ReplacedKey))
+        {
+            _signer?.ReplacementReported();
+        }
+        return response;
     }
 
     /// <summary>

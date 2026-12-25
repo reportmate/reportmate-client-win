@@ -17,13 +17,17 @@ namespace ReportMate.WindowsClient.Services;
 /// <param name="Header">"Certificate" or "Key".</param>
 /// <param name="Value">The certificate or public key, DER encoded.</param>
 /// <param name="Sign">Signs with SHA-256; returns null when the key cannot be used.</param>
-internal sealed record SigningKey(
-    string Header, byte[] Value, Func<byte[], byte[]?> Sign, bool ReplacedUntrusted = false);
+internal sealed record SigningKey(string Header, byte[] Value, Func<byte[], byte[]?> Sign);
 
 /// <summary>What came of opening or creating a key under one name.</summary>
-/// <param name="Blocked">Somebody else holds the name and it could not be cleared.</param>
-/// <param name="Replaced">A key somebody else had made was deleted on the way.</param>
-internal readonly record struct KeyAttempt<T>(T? Key, bool Blocked = false, bool Replaced = false) where T : class;
+/// <param name="Blocked">The name cannot be used, so the client moves to another.</param>
+/// <param name="Untrusted">A key is there that is not this client's, or is not a key. It is left in place.</param>
+/// <param name="Unreadable">A key is there and could not be read just now. It may be the client's own.</param>
+internal readonly record struct KeyAttempt<T>(
+    T? Key, bool Blocked = false, bool Untrusted = false, bool Unreadable = false) where T : class;
+
+/// <summary>Remembers, past this run, that a key was replaced and the server has not heard.</summary>
+internal sealed record ReplacedMarker(Func<bool> IsSet, Func<bool> Set, Action Clear);
 
 /// <summary>
 /// Signs each report with a key only this computer holds, so the server can tell which
@@ -35,7 +39,7 @@ internal readonly record struct KeyAttempt<T>(T? Key, bool Blocked = false, bool
 /// </summary>
 internal sealed class DeviceSigner
 {
-    private const string SignatureVersion = "ReportMate-Signature-v2";
+    private const string SignatureVersion = "ReportMate-Signature-v3";
     private const string SignedPath = "/api/v1/events";
     private const string KeyName = "ReportMate Device Identity";
     private const string PlatformProvider = "Microsoft Platform Crypto Provider";
@@ -50,9 +54,13 @@ internal sealed class DeviceSigner
         !string.IsNullOrWhiteSpace(setting) && !setting.Trim().Equals("off", StringComparison.OrdinalIgnoreCase);
 
     private readonly ILogger _logger;
+    private readonly ReplacedMarker _replaced;
 
-    /// <summary>Set when a key somebody else had planted was replaced.</summary>
-    public string? Problem { get; }
+    /// <summary>Set while a replaced key has not been reported to the server.</summary>
+    public string? Problem => _replaced.IsSet() ? ReplacedKey : null;
+
+    /// <summary>Call only after the server accepted a report that carried the label.</summary>
+    public void ReplacementReported() => _replaced.Clear();
 
     public SigningKey Primary { get; }
 
@@ -62,12 +70,12 @@ internal sealed class DeviceSigner
     /// </summary>
     public SigningKey? Backup { get; }
 
-    private DeviceSigner(SigningKey primary, SigningKey? backup, ILogger logger)
+    private DeviceSigner(SigningKey primary, SigningKey? backup, ReplacedMarker replaced, ILogger logger)
     {
         Primary = primary;
         Backup = backup;
+        _replaced = replaced;
         _logger = logger;
-        Problem = primary.ReplacedUntrusted || backup?.ReplacedUntrusted == true ? ReplacedKey : null;
     }
 
     /// <summary>
@@ -78,12 +86,14 @@ internal sealed class DeviceSigner
         string? setting,
         ILogger logger,
         Func<string, ILogger, SigningKey?>? certificateKey = null,
-        Func<ILogger, SigningKey?>? ownKey = null)
+        Func<ILogger, SigningKey?>? ownKey = null,
+        ReplacedMarker? marker = null)
     {
         if (!IsOn(setting)) return null;
         var identity = setting!.Trim();
 
-        var own = (ownKey ?? OwnKey)(logger);
+        var replaced = marker ?? RegistryMarker(logger);
+        var own = ownKey is not null ? ownKey(logger) : OwnKey(replaced, logger);
         SigningKey? certificate = null;
         if (!identity.Equals("key", StringComparison.OrdinalIgnoreCase))
         {
@@ -92,20 +102,21 @@ internal sealed class DeviceSigner
                 logger.LogWarning("No usable certificate from issuer '{Issuer}'; signing with the client's own key", identity);
         }
 
-        if (certificate is not null) return new DeviceSigner(certificate, own, logger);
-        if (own is not null) return new DeviceSigner(own, null, logger);
+        if (certificate is not null) return new DeviceSigner(certificate, own, replaced, logger);
+        if (own is not null) return new DeviceSigner(own, null, replaced, logger);
         logger.LogWarning("No key could be used; the report will be sent unsigned");
         return null;
     }
 
     /// <summary>
     /// What both keys sign. It covers the certificate or key that signs and the second
-    /// key, so neither can be swapped, added or taken away on the way, and the other
-    /// headers the server acts on.
+    /// key, so neither can be swapped, added or taken away on the way, the other
+    /// headers the server acts on, and the problem label.
     /// </summary>
     public static byte[] SignedText(
         byte[] body, string serial, string timestamp, string nonce, string server,
-        byte[] key, byte[]? backupKey = null, string contentEncoding = "", string idempotencyKey = "")
+        byte[] key, byte[]? backupKey = null, string contentEncoding = "", string idempotencyKey = "",
+        string? problem = null)
     {
         static string Digest(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
         var encoding = contentEncoding.Trim().ToLowerInvariant();
@@ -121,7 +132,8 @@ internal sealed class DeviceSigner
             nonce,
             server.ToLowerInvariant(),
             Digest(key),
-            backupKey is null ? "none" : Digest(backupKey)));
+            backupKey is null ? "none" : Digest(backupKey),
+            problem ?? "none"));
     }
 
     /// <summary>
@@ -135,8 +147,9 @@ internal sealed class DeviceSigner
     {
         var timestamp = (now ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
         var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        var problem = Problem;
         byte[] Text(byte[]? backupKey) => SignedText(
-            body, serial, timestamp, nonce, server, Primary.Value, backupKey, contentEncoding, idempotencyKey);
+            body, serial, timestamp, nonce, server, Primary.Value, backupKey, contentEncoding, idempotencyKey, problem);
 
         // The second key signs first: the text names it only if it can.
         var text = Text(Backup?.Value);
@@ -163,7 +176,7 @@ internal sealed class DeviceSigner
             headers["X-Device-Backup-Key"] = Convert.ToBase64String(Backup.Value);
             headers["X-Device-Backup-Signature"] = Convert.ToBase64String(second);
         }
-        if (Problem is not null) headers[ProblemHeader] = Problem;
+        if (problem is not null) headers[ProblemHeader] = problem;
         return headers;
     }
 
@@ -232,44 +245,87 @@ internal sealed class DeviceSigner
     /// A P-256 machine key, held by the TPM where there is one and never exportable. Only
     /// SYSTEM and administrators may use it.
     /// </summary>
-    internal static SigningKey? OwnKey(ILogger logger)
+    internal static SigningKey? OwnKey(ReplacedMarker replaced, ILogger logger)
     {
         KeyAttempt<CngKey> Attempt(string name)
         {
             var tpm = OpenOrCreate(name, new CngProvider(PlatformProvider), logger);
-            if (tpm.Key is not null) return tpm;
+            // A key that is there settles the name. A software key is only for when the
+            // TPM holds none and will not make one.
+            if (tpm.Key is not null || tpm.Untrusted || tpm.Unreadable) return tpm;
             var software = OpenOrCreate(name, CngProvider.MicrosoftSoftwareKeyStorageProvider, logger);
-            return new KeyAttempt<CngKey>(software.Key,
-                software.Key is null && (tpm.Blocked || software.Blocked), tpm.Replaced || software.Replaced);
+            return software.Key is null && !software.Unreadable
+                ? software with { Blocked = tpm.Blocked || software.Blocked }
+                : software;
         }
 
-        var (key, replaced) = Choose(Attempt, RecordedName(logger), name => RecordName(name, logger), k => k.Delete());
-        return key is null ? null : FromKey(key, logger) with { ReplacedUntrusted = replaced };
+        var key = Choose(Attempt, RecordedName(logger), name => RecordName(name, logger), k => k.Delete(), replaced.Set);
+        return key is null ? null : FromKey(key, logger);
     }
 
     /// <summary>
-    /// The key under the usual name, or under the name used last time. When somebody
-    /// else holds that name and it cannot be cleared, a name nobody could have guessed is
-    /// used instead and written where only an administrator can change it.
+    /// The key under the usual name, or under the name used last time. When that name
+    /// cannot be used, one nobody could have guessed is taken instead and written where
+    /// only an administrator can change it. What is under the old name is left there. A
+    /// key that only could not be read is kept, and there is no key this time.
     /// </summary>
-    internal static (T? Key, bool Replaced) Choose<T>(
-        Func<string, KeyAttempt<T>> attempt, string? recorded, Func<string, bool> record, Action<T> discard)
+    internal static T? Choose<T>(
+        Func<string, KeyAttempt<T>> attempt, string? recorded, Func<string, bool> record, Action<T> discard,
+        Func<bool> markReplaced)
         where T : class
     {
         var first = attempt(recorded is not null && recorded.StartsWith(KeyName, StringComparison.Ordinal) ? recorded : KeyName);
-        if (!first.Blocked) return (first.Key, first.Replaced);
+        if (!first.Blocked) return first.Key;
 
         var fresh = KeyName + " " + Guid.NewGuid().ToString("N");
         var second = attempt(fresh);
-        if (second.Key is null) return (null, false);
-        if (record(fresh)) return (second.Key, true);
+        if (second.Key is null) return null;
+        // Marked before the name changes, so a change is never one the server misses.
+        if (markReplaced() && record(fresh)) return second.Key;
         // A name that is forgotten would mean a new key on every run.
         discard(second.Key);
-        return (null, false);
+        return null;
     }
 
     private const string SettingsKey = @"SOFTWARE\ReportMate";
     private const string NameValue = "DeviceKeyName";
+    private const string ReplacedValue = "DeviceKeyReplaced";
+
+    /// <summary>Beside the key's name, where only an administrator can write.</summary>
+    private static ReplacedMarker RegistryMarker(ILogger logger)
+    {
+        bool Do(Func<bool> action)
+        {
+            try
+            {
+                return action();
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+            {
+                logger.LogWarning("The replaced-key marker could not be used: {Error}", ex.Message);
+                return false;
+            }
+        }
+
+        return new ReplacedMarker(
+            () => Do(() =>
+            {
+                using var settings = Registry.LocalMachine.OpenSubKey(SettingsKey);
+                return settings?.GetValue(ReplacedValue) is not null;
+            }),
+            () => Do(() =>
+            {
+                using var settings = Registry.LocalMachine.CreateSubKey(SettingsKey);
+                settings.SetValue(ReplacedValue, 1, RegistryValueKind.DWord);
+                return true;
+            }),
+            () => Do(() =>
+            {
+                using var settings = Registry.LocalMachine.OpenSubKey(SettingsKey, writable: true);
+                settings?.DeleteValue(ReplacedValue, throwOnMissingValue: false);
+                return true;
+            }));
+    }
 
     private static string? RecordedName(ILogger logger)
     {
@@ -321,23 +377,21 @@ internal sealed class DeviceSigner
 
     /// <summary>
     /// Another user can create a machine key under the client's name first, so a key that
-    /// SYSTEM or an administrator does not own is deleted and made again.
+    /// SYSTEM or an administrator does not own is not used. Nothing found is deleted.
     /// </summary>
     internal static KeyAttempt<CngKey> OpenOrCreate(string name, CngProvider provider, ILogger logger)
     {
-        var taken = false;
-        var replaced = false;
+        var exists = false;
         try
         {
             if (CngKey.Exists(name, provider, CngKeyOpenOptions.MachineKey))
             {
-                taken = true;
+                exists = true;
                 var existing = CngKey.Open(name, provider, CngKeyOpenOptions.MachineKey);
-                if (TrustedOwner(Descriptor(existing).Owner)) return new KeyAttempt<CngKey>(existing);
-                logger.LogWarning("The key '{Name}' was not created by SYSTEM or an administrator; replacing it", name);
-                existing.Delete();
-                taken = false;
-                replaced = true;
+                if (TrustedOwner(Descriptor(existing).Owner) && existing.AlgorithmGroup == CngAlgorithmGroup.ECDsa)
+                    return new KeyAttempt<CngKey>(existing);
+                logger.LogWarning("The key '{Name}' is not one SYSTEM or an administrator made for this; leaving it", name);
+                return new KeyAttempt<CngKey>(null, Blocked: true, Untrusted: true);
             }
 
             var parameters = new CngKeyCreationParameters
@@ -352,17 +406,31 @@ internal sealed class DeviceSigner
             security.GetBinaryForm(descriptor, 0);
             parameters.Parameters.Add(new CngProperty(DescriptorProperty, descriptor, DaclSecurityInformation));
             var created = CngKey.Create(CngAlgorithm.ECDsaP256, name, parameters);
-            if (TrustedOwner(Descriptor(created).Owner)) return new KeyAttempt<CngKey>(created, Replaced: replaced);
+            if (TrustedOwner(Descriptor(created).Owner)) return new KeyAttempt<CngKey>(created);
             // This process is neither, so a key it makes is not one to rely on.
             created.Delete();
             return new KeyAttempt<CngKey>(null);
         }
         catch (CryptographicException ex)
         {
-            // NTE_EXISTS, NTE_PERM and access denied: somebody else holds the name.
-            var held = taken || ex.HResult is unchecked((int)0x8009000F) or unchecked((int)0x80090010) or unchecked((int)0x80070005);
-            logger.LogDebug("No machine key from {Provider}: {Error}", provider.Provider, ex.Message);
-            return new KeyAttempt<CngKey>(null, Blocked: held);
+            logger.LogWarning("No machine key '{Name}' from {Provider}: {Error}", name, provider.Provider, ex.Message);
+            return Failed<CngKey>(exists, ex.HResult);
         }
+    }
+
+    /// <summary>
+    /// What an error means. Being refused means somebody else holds the name, and bad data
+    /// means what is there is not a key. Any other error on a key that exists is a read
+    /// error: it may be the client's own, so the name is not given up.
+    /// </summary>
+    internal static KeyAttempt<T> Failed<T>(bool exists, int error) where T : class
+    {
+        // NTE_EXISTS, NTE_PERM, access denied; NTE_BAD_KEY, NTE_BAD_DATA.
+        var refused = error is unchecked((int)0x8009000F) or unchecked((int)0x80090010) or unchecked((int)0x80070005);
+        var invalid = error is unchecked((int)0x80090003) or unchecked((int)0x80090005);
+        if (!exists) return new KeyAttempt<T>(null, Blocked: refused);
+        return refused || invalid
+            ? new KeyAttempt<T>(null, Blocked: true, Untrusted: true)
+            : new KeyAttempt<T>(null, Unreadable: true);
     }
 }
