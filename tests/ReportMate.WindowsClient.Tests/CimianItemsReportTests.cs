@@ -125,4 +125,38 @@ public class CimianItemsReportTests : IDisposable
         Assert.False(sent.RootElement.TryGetProperty("statusReasonCode", out _));
         Assert.False(sent.RootElement.TryGetProperty("detectionMethod", out _));
     }
+
+    [Fact]
+    public void LatestVersionIsTheCatalogVersionNotTheLastAttempt()
+    {
+        const string row = """
+            {
+              "id": "example-viewer", "item_name": "ExampleViewer", "display_name": "Example Viewer",
+              "item_type": "managed_installs", "current_status": "Pending",
+              "latest_version": "2.0", "installed_version": "1.0",
+              "type": "cimian", "last_error": "",
+              "recent_attempts": [
+                { "session_id": "2026-01-05-0900", "timestamp": "2026-01-05T09:00:00Z", "action": "install", "status": "completed", "version": "1.0" }
+              ]
+            }
+            """;
+
+        Assert.Equal("2.0", Process(row).Cimian!.Items.Single().LatestVersion);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\"latest_version\": \"\",")]
+    public void LatestVersionComesFromTheAttemptHistoryWhenTheItemHasNone(string latestVersionField)
+    {
+        var row = $$"""
+            {
+              "item_name": "ExampleViewer", "current_status": "Error", {{latestVersionField}}
+              "recent_attempts": [ { "action": "install", "status": "failed", "version": "1.0" } ]
+            }
+            """;
+
+        Assert.Equal("1.0", Process(row).Cimian!.Items.Single().LatestVersion);
+    }
+
 }
