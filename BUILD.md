@@ -144,9 +144,9 @@ Create a GitHub release from the built artifacts with `gh`:
 ### 🗜️ ZIP Archive (`ReportMate-{version}.zip`)
 
 - **Purpose**: Manual installation and testing
-- **Contents**: The NUPKG payload plus a generated `install.bat`
+- **Contents**: The NUPKG payload, the MSI's installer scripts and a generated `install.bat`
 - **Requirements**: None
-- **Install**: run `install.bat <api-url>` from an elevated prompt. It copies the files and saves the settings but registers no scheduled tasks; use the MSI for a managed device
+- **Install**: run `install.bat <api-url>` from an elevated prompt. It runs the MSI's installer scripts, so it registers the scheduled tasks and restricts the data folder as the MSI does, then saves the API URL
 
 ## Output
 

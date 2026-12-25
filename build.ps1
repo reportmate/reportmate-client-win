@@ -1595,6 +1595,15 @@ if (-not $SkipZIP) {
     # Copy payload structure
     Copy-Item (Join-Path $NupkgDir "payload\*") $tempZipDir -Recurse -Force
 
+    # install.bat runs the MSI's own installer scripts, so both routes end the same.
+    # The postinstall expects the settings files beside the executable.
+    $zipScriptsDir = Join-Path $tempZipDir "scripts"
+    New-Item -ItemType Directory -Path $zipScriptsDir -Force | Out-Null
+    Copy-Item (Join-Path $PkgDir "scripts\preinstall.ps1") $zipScriptsDir -Force
+    Copy-Item (Join-Path $PkgDir "scripts\postinstall.ps1") $zipScriptsDir -Force
+    Copy-Item (Join-Path $SrcDir "appsettings.yaml") (Join-Path $tempZipDir "appsettings.yaml") -Force
+    Copy-Item (Join-Path $SrcDir "appsettings.yaml") (Join-Path $tempZipDir "appsettings.template.yaml") -Force
+
     # Add deployment scripts
     $deployScript = @"
 @echo off
@@ -1606,8 +1615,11 @@ if "%~1"=="" (
 )
 echo Installing ReportMate...
 
+REM Stop the tasks and processes holding the program files, as the MSI does
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\preinstall.ps1"
+
 REM Copy files
-robocopy "%~dp0." "C:\Program Files\ReportMate" /E /XD "%~dp0data" /XF install.bat >nul
+robocopy "%~dp0." "C:\Program Files\ReportMate" /E /XD "%~dp0data" "%~dp0scripts" /XF install.bat >nul
 if errorlevel 8 (
     echo ERROR: Could not copy the program files
     exit /b 1
@@ -1630,6 +1642,12 @@ if not exist "C:\Program Files\ReportMate\managedreportsrunner.exe" (
     exit /b 1
 )
 echo Configuring ReportMate...
+REM The MSI's postinstall: settings, data folder permissions and scheduled tasks
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\postinstall.ps1"
+if errorlevel 1 (
+    echo ERROR: Configuration failed
+    exit /b 1
+)
 "C:\Program Files\ReportMate\managedreportsrunner.exe" install --api-url "%~1"
 if errorlevel 1 (
     echo ERROR: Configuration failed

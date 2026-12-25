@@ -370,8 +370,8 @@ The build produces three formats from the same sources:
 ### 3. ZIP Archive
 
 - **Use Case**: Manual deployment and testing
-- **Contents**: The NUPKG payload plus a generated `install.bat`
-- **Install**: run `install.bat <api-url>` from an elevated prompt. It copies the files and saves the settings but registers no scheduled tasks; use the MSI for a managed device
+- **Contents**: The NUPKG payload, the MSI's installer scripts and a generated `install.bat`
+- **Install**: run `install.bat <api-url>` from an elevated prompt. It runs the MSI's installer scripts, so it registers the scheduled tasks and restricts the data folder as the MSI does, then saves the API URL
 
 ## Registry Value Names
 
