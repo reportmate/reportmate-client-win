@@ -2505,7 +2505,8 @@ namespace ReportMate.WindowsClient.Services.Modules
                         ItemType = GetDictValue(item, "item_type"),
                         CurrentStatus = originalCimianStatus ?? "Unknown", // Store ORIGINAL Cimian status (Error, Install Loop, etc.)
                         MappedStatus = mappedStatus, // Store simplified status (Failed, Pending, Installed, etc.)
-                        LatestVersion = extractedVersion, // Enhanced: Use version from recent_attempts
+                        // The catalog's version; an old attempt must not pass for the latest one.
+                        LatestVersion = string.IsNullOrEmpty(latestVersion) ? extractedVersion : latestVersion,
                         InstalledVersion = GetDictValue(item, "installed_version"), // FIXED: Use correct Cimian field name
                         LastSeenInSession = GetDictValue(item, "last_seen_in_session"),
                         LastAttemptStatus = GetDictValue(item, "last_attempt_status"),
