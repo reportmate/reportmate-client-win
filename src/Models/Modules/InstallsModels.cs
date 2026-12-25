@@ -239,6 +239,9 @@ namespace ReportMate.WindowsClient.Models.Modules
         public string LastError { get; set; } = string.Empty;
         public string LastWarning { get; set; } = string.Empty;
         public string PendingReason { get; set; } = string.Empty;  // Why the package is pending (e.g., "Update available", "Not yet installed", "Skipped")
+        public string? StatusReason { get; set; }       // Cimian's explanation of the status check
+        public string? StatusReasonCode { get; set; }   // e.g. "loop_suppressed", "file_match"
+        public string? DetectionMethod { get; set; }    // e.g. "file", "registry", "script", "msi"
         public string InstallMethod { get; set; } = string.Empty;
         public string Type { get; set; } = string.Empty;
         public string Category { get; set; } = string.Empty;       // Category from pkgsinfo (e.g., "Management", "Drivers", "Utilities")
