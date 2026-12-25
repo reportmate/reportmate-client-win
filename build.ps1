@@ -1599,11 +1599,24 @@ if (-not $SkipZIP) {
     $deployScript = @"
 @echo off
 REM ReportMate Installation Script
+REM Usage: install.bat <api-url>, from an elevated prompt
+if "%~1"=="" (
+    echo Usage: install.bat ^<api-url^>
+    exit /b 1
+)
 echo Installing ReportMate...
 
 REM Copy files
-xcopy /E /Y /Q "Program Files\*" "C:\Program Files\" >nul
-xcopy /E /Y /Q "ProgramData\*" "C:\ProgramData\" >nul
+robocopy "%~dp0." "C:\Program Files\ReportMate" /E /XD "%~dp0data" /XF install.bat >nul
+if errorlevel 8 (
+    echo ERROR: Could not copy the program files
+    exit /b 1
+)
+robocopy "%~dp0data" "C:\ProgramData\ManagedReports" /E >nul
+if errorlevel 8 (
+    echo ERROR: Could not copy the data files
+    exit /b 1
+)
 
 REM Remove old runner.exe if migrating from older version
 if exist "C:\Program Files\ReportMate\runner.exe" (
@@ -1612,14 +1625,17 @@ if exist "C:\Program Files\ReportMate\runner.exe" (
 )
 
 REM Run configuration
-if exist "C:\Program Files\ReportMate\managedreportsrunner.exe" (
-    echo Configuring ReportMate...
-    "C:\Program Files\ReportMate\managedreportsrunner.exe" install
-    echo Installation completed successfully
-) else (
+if not exist "C:\Program Files\ReportMate\managedreportsrunner.exe" (
     echo ERROR: Installation failed
     exit /b 1
 )
+echo Configuring ReportMate...
+"C:\Program Files\ReportMate\managedreportsrunner.exe" install --api-url "%~1"
+if errorlevel 1 (
+    echo ERROR: Configuration failed
+    exit /b 1
+)
+echo Installation completed successfully
 "@
     $deployScript | Out-File (Join-Path $tempZipDir "install.bat") -Encoding ASCII
 
@@ -1681,7 +1697,7 @@ choco install ReportMate-$Version.nupkg --source=.
 
 **Manual Installation:**
 1. Extract the ZIP file
-2. Run ``install.bat`` as administrator
+2. Run ``install.bat <api-url>`` from an elevated prompt
 
 ### 🔧 Enterprise Configuration
 Configure via Registry (CSP/OMA-URI):
@@ -1752,7 +1768,7 @@ Write-Header "Next Steps"
 Write-Info "1. Test PKG: Install with sbin-installer or extract manually"
 Write-Info "2. Test MSI: msiexec.exe /i `"$(Join-Path $OutputDir "ReportMate-$Version.msi")`" /quiet /norestart"
 Write-Info "3. Test NUPKG: choco install `"$(Join-Path $OutputDir "ReportMate-$Version.nupkg")`" --source=."
-Write-Info "4. Test ZIP: Extract and run install.bat as administrator"
+Write-Info "4. Test ZIP: Extract and run install.bat <api-url> as administrator"
 Write-Info "5. Deploy via PKG (primary), MSI, Chocolatey, or manual installation"
 
 if ($ApiUrl) {

@@ -146,7 +146,7 @@ Create a GitHub release from the built artifacts with `gh`:
 - **Purpose**: Manual installation and testing
 - **Contents**: The NUPKG payload plus a generated `install.bat`
 - **Requirements**: None
-- **Known issue**: `install.bat` copies from `Program Files\` and `ProgramData\` folders that the archive does not contain, and runs `install` without the required `--api-url`, so it does not install on a clean machine. Use the MSI
+- **Install**: run `install.bat <api-url>` from an elevated prompt. It copies the files and saves the settings but registers no scheduled tasks; use the MSI for a managed device
 
 ## Output
 

@@ -145,6 +145,7 @@ namespace ReportMate.WindowsClient.Services
             {
                 "applications",
                 "hardware", 
+                "identity",
                 "inventory",
                 "installs",
                 "management",
