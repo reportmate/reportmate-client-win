@@ -26,7 +26,7 @@
       "calendar_hour": 4,
       "calendar_minute": 0,
       "random_delay_minutes": 120,
-      "description": "Run all available modules (except installs) once daily, spread randomly across the 04:00-06:00 maintenance window"
+      "description": "Run all available modules once daily, spread randomly across the 04:00-06:00 maintenance window"
     }
   },
   "task_settings": {

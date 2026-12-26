@@ -976,7 +976,7 @@ public class Program
                 if (verbose > 0)
                 {
                     Logger.Error("Module '{0}' not found or failed to collect data", moduleId);
-                    Logger.Error("Available modules: applications, hardware, inventory, installs, management, network, printer, profiles, security, system");
+                    Logger.Error("Available modules: {0}", ModuleProcessorFactory.AvailableModules);
                 }
                 _logger!.LogError("Module '{ModuleId}' not found or failed to collect data", moduleId);
                 return 1;
@@ -1190,7 +1190,7 @@ public class Program
                 if (verbose > 0)
                 {
                     Logger.Error("❌ No modules collected successfully");
-                    Logger.Error("Available modules: applications, hardware, inventory, installs, management, network, printer, profiles, security, system");
+                    Logger.Error("Available modules: {0}", ModuleProcessorFactory.AvailableModules);
                 }
                 return 1;
             }

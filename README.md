@@ -119,7 +119,7 @@ The installer registers four collection tasks that run as SYSTEM, plus `ReportMa
 | `ReportMate Hourly Collection` | Every hour | `security`, `network`, `management`, `identity`, `hardware` (quick storage) |
 | `ReportMate 4-Hourly Collection` | Every 4 hours | `applications`, `inventory`, `system`, `peripherals` |
 | `ReportMate Daily Collection` | Daily from 09:00 | `hardware` (deep storage) |
-| `ReportMate All Modules Collection` | Daily from 04:00 | Full collection (quick storage); a NUPKG install registers it without `installs` |
+| `ReportMate All Modules Collection` | Daily from 04:00 | Full collection (quick storage) |
 
 Each collection task has a random delay. Schedules come from `build/resources/module-schedules.json`. Right after install, the MSI also sends a `--hello` and then a forced full collection.
 
