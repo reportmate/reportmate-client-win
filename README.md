@@ -45,6 +45,8 @@ See [BUILD.md](BUILD.md) and the [Building and Releasing](https://github.com/rep
 
 Development guide: [wiki](wiki/README.md)
 
+The [wiki](https://github.com/reportmate/reportmate-client-win/wiki) is published from the [`wiki/`](wiki) folder. Change a page there by pull request; edits made directly on the wiki are overwritten.
+
 ## Directory Structure
 
 The project uses a unified package structure that supports all deployment formats:
@@ -444,7 +446,7 @@ reportmate-client-win/
 ├── build/                         # Packaging inputs (see Directory Structure)
 ├── build.ps1                      # Unified build script
 ├── resources/                     # ADMX policy template
-├── wiki/                          # Development guide
+├── wiki/                          # Wiki pages and development guide
 ├── .github/workflows/             # ci.yml and release.yml
 └── README.md                      # This documentation
 ```
