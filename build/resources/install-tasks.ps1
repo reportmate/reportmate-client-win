@@ -188,16 +188,12 @@ try {
     if ($scheduleConfig.schedules.all) {
         Write-Host "Creating all modules collection task..."
         
-        $allModules = $scheduleConfig.schedules.all.modules
-        if ($allModules -eq "all") {
-            # For 'all' modules, don't use --run-modules flag to run everything
-            $action = New-ScheduledTaskAction -Execute $runnerExe -WorkingDirectory $InstallPath
+        # No --run-modules: a run without it collects every module, installs included,
+        # which matches the MSI postinstall.
+        $action = if ($scheduleConfig.schedules.all.args) {
+            New-ScheduledTaskAction -Execute $runnerExe -Argument ([string]$scheduleConfig.schedules.all.args) -WorkingDirectory $InstallPath
         } else {
-            # If explicit list, use --run-modules
-            $modulesArg = $allModules -join ','
-            $allArg = "--run-modules $modulesArg"
-            if ($scheduleConfig.schedules.all.args) { $allArg += " $($scheduleConfig.schedules.all.args)" }
-            $action = New-ScheduledTaskAction -Execute $runnerExe -Argument $allArg -WorkingDirectory $InstallPath
+            New-ScheduledTaskAction -Execute $runnerExe -WorkingDirectory $InstallPath
         }
 
         # Full collection is expensive, so it runs once daily inside an overnight

@@ -908,7 +908,7 @@ Write-Host "  REPORTMATE_AUTO_CONFIGURE - Override auto-configuration setting"
 Write-Host ""
 Write-Host "Next steps:"
 Write-Host "1. Configuration is ready - ReportMate will use registry settings automatically"
-Write-Host "2. Test connectivity: & 'C:\Program Files\ReportMate\managedreportsrunner.exe' test"
+Write-Host "2. Check configuration: & 'C:\Program Files\ReportMate\managedreportsrunner.exe' info"
 Write-Host "3. Run data collection: & 'C:\Program Files\ReportMate\managedreportsrunner.exe' run"
 
 }

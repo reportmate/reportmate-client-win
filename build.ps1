@@ -1719,9 +1719,8 @@ choco install ReportMate-$Version.nupkg --source=.
 
 ### 🔧 Enterprise Configuration
 Configure via Registry (CSP/OMA-URI):
-- ``HKLM\SOFTWARE\ReportMate\ApiUrl`` - API endpoint URL
-- ``HKLM\SOFTWARE\ReportMate\ClientPassphrase`` - Access passphrase
-- ``HKLM\SOFTWARE\ReportMate\CollectionInterval`` - Data collection interval
+- ``HKLM\SOFTWARE\Policies\ReportMate\ApiUrl`` - API endpoint URL
+- ``HKLM\SOFTWARE\Policies\ReportMate\Passphrase`` - Access passphrase
 
 ### 📖 Documentation
 - [Installation Guide](README.md)

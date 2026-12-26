@@ -45,6 +45,9 @@ namespace ReportMate.WindowsClient.Services
         private readonly Dictionary<string, Type> _processorTypes;
         private readonly Dictionary<Type, Type> _dataTypeToProcessorType;
 
+        /// <summary>The module list printed when a requested module cannot be collected.</summary>
+        public const string AvailableModules = "applications, hardware, identity, installs, inventory, management, network, peripherals, security, system";
+
         public ModuleProcessorFactory(IServiceProvider serviceProvider, ILogger<ModuleProcessorFactory> logger)
         {
             _serviceProvider = serviceProvider;
